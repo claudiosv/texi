@@ -52,7 +52,7 @@ nav:
   - Commands:
       - Overview: commands/index.md
       - Project setup: commands/project.md
-      - Build, preview, clean: commands/build.md
+      - Build, preview, diff, clean: commands/build.md
       - PDF fonts: commands/pdf-fonts.md
       - Format, export, build-tree: commands/tools.md
       - TeX Live maintenance: commands/maintenance.md

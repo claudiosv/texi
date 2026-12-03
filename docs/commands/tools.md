@@ -18,7 +18,7 @@ Format `.tex` files with [tex-fmt](https://github.com/wgunderwood/tex-fmt), usin
 
 ## `texi export <format>`
 
-Convert every file in `project.targets` (or `build.default_files`) into `build/export/<format>/`, one output per file, named after the file. Tools must be installed first e.g., `brew install pandoc latexml` or `texi add tex4ht`.
+Convert every file in `project.targets` (or `build.default_files`) into `build/export/<format>/`, one output per file, named after the file. pandoc and LaTeXML are not part of TeX Live: install them first, e.g. `brew install pandoc latexml`. `make4ht` and `latexpand` come from TeX Live and are installed into `.texenv/` on first use. In a standalone `.texenv/`, texi only runs the copies in `.texenv/`, never ones from the system TeX Live.
 
 | format | tool |
 |---|---|
@@ -26,7 +26,7 @@ Convert every file in `project.targets` (or `build.default_files`) into `build/e
 | `html` | pandoc (with citeproc and MathJax) |
 | `tex4ht` | `make4ht` (needs `luaxml`) |
 | `latexml` | `latexmlc` (LaTeXML) |
-| `expand` | `latexpand`: one `.tex` file with every `\input` and `\include` inlined, written to `build/export/expand/<target>.tex`. Installed into an existing `.texenv/` on first use. |
+| `expand` | `latexpand`: one `.tex` file with every `\input` and `\include` inlined, written to `build/export/expand/<target>.tex`. |
 
 ## `texi build-tree`
 

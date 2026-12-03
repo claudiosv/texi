@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import functools
 import getpass
 import hashlib
@@ -15,6 +16,7 @@ import textwrap
 import time
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -28,6 +30,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
+from typer.core import TyperCommand
 
 from texi import (
     archive,
@@ -35,6 +38,7 @@ from texi import (
     bibparse,
     deptree,
     fontsub,
+    gitdiff,
     latexmk_files,
     logparse_bib,
     lsr,
@@ -1233,10 +1237,57 @@ def _report_failed(result: archive.Result, what: str) -> None:
         raise typer.Exit(code=1)
 
 
+def _tool_path(name: str, env_dir: Path) -> str | None:
+    """Where `name` runs from: .texenv/'s bin in a standalone tree (never the system's), else PATH."""
+    if _standalone(env_dir):
+        env_bin = texenv.env_bin(env_dir)
+        return shutil.which(name, path=str(env_bin)) if env_bin else None
+    return shutil.which(name)
+
+
+def _tool_env(env_dir: Path) -> dict[str, str]:
+    """Environment for running a TeX tool against .texenv/, as latexmk gets it."""
+    env = os.environ.copy()
+    if env_dir.exists():
+        if _standalone(env_dir):  # only .texenv/ is on TeX's search path
+            for name in texenv.SCRUBBED:
+                env.pop(name, None)
+        env.update(_texenv_vars(env_dir))
+    return env
+
+
+def _ensure_tools(tools: dict[str, list[str]], label: str) -> dict[str, str]:
+    """Paths of TeX Live programs, installing them into .texenv/ first if needed.
+
+    `tools` maps each program to the TeX Live packages that provide it. In a
+    standalone tree only .texenv/'s own copies count. Exits 1 if one is missing
+    and can't be installed.
+    """
+    env_dir = Path.cwd() / ".texenv"
+    if missing := [name for name in tools if not _tool_path(name, env_dir)]:
+        if not env_dir.exists():
+            console.print(
+                f"[red]{', '.join(missing)} not found.[/red] Run `texi sync` to "
+                "create .texenv/, then try again."
+            )
+            raise typer.Exit(code=1)
+        console.print(
+            f"[yellow]{', '.join(missing)} not found; installing into .texenv/[/yellow]"
+        )
+        _archive_tools(list(dict.fromkeys(p for m in missing for p in tools[m])), label)
+    paths: dict[str, str] = {}
+    for name in tools:
+        if (path := _tool_path(name, env_dir)) is None:
+            console.print(f"[red]Could not install {escape(name)}.[/red]")
+            raise typer.Exit(code=1)
+        paths[name] = path
+    return paths
+
+
 def _make4ht_missing() -> list[str]:
     """TeX Live packages make4ht needs that aren't usable yet."""
     missing = []
-    if not shutil.which("make4ht"):
+    if not _tool_path("make4ht", Path.cwd() / ".texenv"):
         missing += ["make4ht", "tex4ht"]
     if not tools.kpsewhich("luaxml-domobject.lua"):  # make4ht's domfilters require it
         missing.append("luaxml")
@@ -2099,12 +2150,17 @@ def _run_latexmk(
     raw: bool = True,
     guess: bool = False,
     all_warnings: bool = False,
+    config: TexProjectConfig | None = None,
 ) -> None:
-    """Generate .latexmkrc (with CLI overrides) and run latexmk in the project."""
+    """Generate .latexmkrc (with CLI overrides) and run latexmk in the project.
+
+    `config` replaces the project's texproject.toml when given.
+    """
     cwd = Path.cwd()
     env_dir = cwd / ".texenv"
 
-    config = load_project_config(cwd / "texproject.toml")
+    if config is None:
+        config = load_project_config(cwd / "texproject.toml")
     execution = config.build
     execution.halt_on_error = execution.halt_on_error or strict
     if full:
@@ -2222,6 +2278,7 @@ def _run_latexmk(
                 raw=raw,
                 guess=guess,
                 all_warnings=all_warnings,
+                config=config,
             )
             return
         had_errors = _report(config, started, output, guess, returncode, all_warnings)
@@ -2578,27 +2635,26 @@ def export(
         ExportFormat.LATEXML: "latexmlc",
         ExportFormat.EXPAND: "latexpand",
     }[fmt]
+    env_dir = cwd / ".texenv"
+    # TeX Live programs come from .texenv/ (only from there in a standalone tree)
     if fmt is ExportFormat.TEX4HT:
         _ensure_make4ht()
-    env_dir = cwd / ".texenv"
-    if fmt is ExportFormat.EXPAND and not shutil.which(tool) and env_dir.exists():
-        console.print(
-            "[yellow]latexpand not found; installing it into .texenv/[/yellow]"
-        )
-        _archive_tools([tool], tool)
-    if not shutil.which(tool):
+        program = _tool_path(tool, env_dir)
+    elif fmt is ExportFormat.EXPAND:
+        program = _ensure_tools({tool: [tool]}, tool)[tool]
+    else:
+        program = shutil.which(tool)
+    if program is None:
         console.print(f"[red]{tool} not found.[/red] Try `{_EXPORT_HINTS[tool]}`.")
         raise typer.Exit(code=1)
 
-    env = os.environ.copy()
-    if env_dir.exists():
-        env.update(_texenv_vars(env_dir))
+    env = _tool_env(env_dir)
     targets: list[Path] = []
     for main in mains:
         name = Path(main).stem  # one output per target
         match fmt:
             case ExportFormat.MARKDOWN | ExportFormat.HTML:
-                cmd = [tool, main, "-f", "latex"]
+                cmd = [program, main, "-f", "latex"]
                 if fmt is ExportFormat.HTML:
                     cmd += ["-t", "html5", "-s", "--math-method=mathjax"]
                     target = out_dir / f"{name}.html"
@@ -2614,7 +2670,7 @@ def export(
                 # and leaves output in the source dir), so pass them relative to src.
                 rel = lambda p: os.path.relpath(p, src)  # ruff: ignore[lambda-assignment]
                 cmd = [
-                    tool,
+                    program,
                     "-u",
                     "-B",
                     rel(aux_dir),
@@ -2625,10 +2681,10 @@ def export(
                 ]
             case ExportFormat.LATEXML:
                 target = out_dir / f"{name}.html"
-                cmd = [tool, main, f"--dest={target}"]
+                cmd = [program, main, f"--dest={target}"]
             case ExportFormat.EXPAND:
                 target = out_dir / f"{name}.tex"
-                cmd = [tool, main, "-o", str(target)]
+                cmd = [program, main, "-o", str(target)]
         _debug_cmd(cmd)
         try:
             subprocess.run(
@@ -2687,6 +2743,412 @@ def preview(
         raw=raw,
         guess=guess,
         all_warnings=all_warnings,
+    )
+
+
+class _RawArgsCommand(TyperCommand):
+    """Records a `--` argument in ctx.meta["dashdash"] and removes it before parsing.
+
+    git-diff needs to know about `--` (`OLD --` means the working tree), which
+    the parser would drop; removed up front, options after it still parse.
+    """
+
+    def parse_args(self, ctx, args):  # ruff: ignore[missing-type-function-argument]
+        ctx.meta["dashdash"] = "--" in args
+        return super().parse_args(ctx, [a for a in args if a != "--"])
+
+
+def _ensure_markup_packages(diff: str, new: str, env_dir: Path) -> None:
+    """Install the packages latexdiff's markup loads (ulem, changebar, ...) if they're missing."""
+    added = texscan.loaded_names(diff.encode()) - texscan.loaded_names(new.encode())
+    missing = sorted(
+        name
+        for name in added
+        if not tools.kpsewhich(f"{name}.sty") and not tools.kpsewhich(f"{name}.cls")
+    )
+    if not missing:
+        return
+    if not env_dir.exists():
+        console.print(
+            f"[yellow]latexdiff's markup needs {', '.join(missing)}, which TeX "
+            "can't find; the build may fail.[/yellow]"
+        )
+        return
+    packages = resolve_dependencies(missing, console)
+    console.print(
+        f"[yellow]latexdiff's markup needs {', '.join(packages)}; "
+        "installing into .texenv/[/yellow]"
+    )
+    _archive_tools(packages, ", ".join(packages))
+
+
+def _open_pdf(pdf: Path, config: TexProjectConfig) -> None:
+    """Open `pdf` in the configured previewer, Skim, or the system's default viewer."""
+    if previewer := config.build.pdf_previewer:
+        # latexmk's placeholders: %S is the file, %O the options (none here)
+        cmd = [
+            str(pdf) if w == "%S" else w for w in shlex.split(previewer) if w != "%O"
+        ]
+        if str(pdf) not in cmd:
+            cmd.append(str(pdf))
+    elif sys.platform == "darwin":
+        cmd = ["open", *(["-a", "Skim"] if _skim_app() else []), str(pdf)]
+    elif sys.platform == "win32":
+        os.startfile(pdf)
+        return
+    else:
+        cmd = ["xdg-open", str(pdf)]
+    _debug_cmd(cmd)
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,  # the viewer outlives texi
+        )
+    except OSError as e:
+        console.print(
+            f"[yellow]Could not open the PDF viewer ({escape(str(e))}).[/yellow]"
+        )
+
+
+def _run_tool(cmd: list[str], *, cwd: Path, env: dict[str, str]) -> str:
+    """Run a helper (latexpand, latexdiff) and return its stdout; exit 1 on failure."""
+    _debug_cmd(cmd)
+    result = subprocess.run(
+        cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0:
+        console.print(
+            f"[red]✖ {escape(Path(cmd[0]).name)} failed:[/red]\n{escape(result.stderr.strip())}"
+        )
+        raise typer.Exit(code=1)
+    return result.stdout
+
+
+@dataclass(frozen=True)
+class _DiffSide:
+    """One side of a diff: the main file `main`, found in directory `src`."""
+
+    label: str  # how messages name it: a revision, a path, "the working tree"
+    src: Path
+    main: str
+
+
+@dataclass(frozen=True)
+class _DiffTrees:
+    old: _DiffSide
+    new: _DiffSide
+    project: Path  # a writable copy of the new project root, where the diff is built
+
+
+DiffMainOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--main",
+        help="Main .tex file, relative to src_dir. Default: the only file in targets.",
+    ),
+]
+DiffOutputOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--output",
+        "-o",
+        help="Where to write the PDF. Default: <out_dir>/<jobname>-diff.pdf.",
+    ),
+]
+DiffViewOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--view/--no-view",
+        help="Open the PDF when done. Default: open it unless --output is given.",
+    ),
+]
+KeepTmpOpt = Annotated[
+    bool,
+    typer.Option("--keep-tmp", help="Keep the temporary copies for debugging."),
+]
+
+
+def _latexdiff_build(
+    prepare: Callable[[Path, TexProjectConfig, str], _DiffTrees],
+    *,
+    latexdiff_args: list[str],
+    main: str | None,
+    output: Path | None,
+    view: bool | None,
+    keep_tmp: bool,
+    strict: bool,
+    silent: bool,
+    raw: bool,
+) -> None:
+    """Diff two versions of the project with latexdiff and compile the result.
+
+    `prepare(tmp, config, main)` lays out both versions under `tmp` and says
+    where they are. Each side's main file is flattened with latexpand, the
+    latexdiff output replaces the new project's main file, and texi's build
+    compiles it with the current texproject.toml and .texenv/.
+    """
+    cwd = Path.cwd()
+    config = load_project_config(cwd / "texproject.toml")
+    if main is None:
+        if len(config.main_files) != 1:
+            console.print(
+                "[red]Error:[/red] texproject.toml lists "
+                f"{len(config.main_files)} main files; choose one with --main."
+            )
+            raise typer.Exit(code=1)
+        main = config.main_files[0]
+    config.build.default_files = [main]
+    env_dir = cwd / ".texenv"
+    if not _standalone(env_dir):
+        _ensure_latexmk()  # here, not in the temporary tree, whose .texenv is a link
+    programs = _ensure_tools(
+        {"latexdiff": ["latexdiff"], "latexpand": ["latexpand"]}, "latexdiff"
+    )
+    env = _tool_env(env_dir)
+
+    tmp = Path(tempfile.mkdtemp(prefix="texi-diff-"))
+    try:
+        trees = prepare(tmp, config, main)
+        console.print(
+            f"[dim]Comparing {escape(trees.old.label)} with {escape(trees.new.label)}[/dim]"
+        )
+        flat: dict[str, Path] = {}
+        for name, side in (("old", trees.old), ("new", trees.new)):
+            if not (side.src / side.main).is_file():
+                console.print(
+                    f"[red]Error:[/red] {escape(side.main)} does not exist in "
+                    f"{escape(side.label)}."
+                )
+                raise typer.Exit(code=1)
+            # one file per side, with every \input inlined, so latexdiff sees it all
+            flat[name] = tmp / f"{name}-flat.tex"
+            flat[name].write_text(
+                _run_tool([programs["latexpand"], side.main], cwd=side.src, env=env),
+                encoding="utf-8",
+            )
+
+        diff = _run_tool(
+            [
+                programs["latexdiff"],
+                *latexdiff_args,
+                str(flat["old"]),
+                str(flat["new"]),
+            ],
+            cwd=tmp,
+            env=env,
+        )
+        _ensure_markup_packages(diff, flat["new"].read_text(encoding="utf-8"), env_dir)
+        target = trees.new.src / trees.new.main
+        target.rename(target.with_name(target.name + ".orig"))
+        target.write_text(diff, encoding="utf-8")
+        shutil.copy2(cwd / "texproject.toml", trees.project / "texproject.toml")
+        if env_dir.exists():
+            (trees.project / ".texenv").symlink_to(
+                env_dir.resolve(), target_is_directory=True
+            )
+
+        with contextlib.chdir(trees.project):
+            _run_latexmk(
+                strict=strict,
+                preview=False,
+                silent=silent,
+                raw=raw,
+                config=config,
+            )
+            built = _pdf_path(config)
+        if not built.is_file():
+            console.print(
+                f"[red]Error:[/red] latexmk did not produce {escape(built.name)}."
+            )
+            raise typer.Exit(code=1)
+        if output is None:
+            final_dir = config.build.out2_dir or config.build.out_dir
+            dest = cwd / final_dir / f"{config.jobname}-diff.pdf"
+        else:
+            dest = output if output.is_absolute() else cwd / output
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(built, dest)
+    finally:
+        if keep_tmp:
+            console.print(f"[dim]Kept temporary files in {escape(str(tmp))}[/dim]")
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    if view if view is not None else output is None:
+        _open_pdf(dest, config)
+    shown = dest.relative_to(cwd) if dest.is_relative_to(cwd) else dest
+    outro(f"[green]✔ Wrote {escape(str(shown))}[/green]")
+
+
+def _path_side(path: Path, src_dir: str, main: str) -> _DiffSide:
+    """The old version given as its main .tex file, or as a copy of the project directory."""
+    if path.is_file():
+        return _DiffSide(str(path), path.parent, path.name)
+    if not path.is_dir():
+        console.print(f"[red]Error:[/red] {escape(str(path))} does not exist.")
+        raise typer.Exit(code=1)
+    # a copy of the project root, or a flat folder holding the main file
+    for src in (path / src_dir, path):
+        if (src / main).is_file():
+            return _DiffSide(str(path), src, main)
+    return _DiffSide(str(path), path / src_dir, main)  # reported as missing
+
+
+def _copy_project(root: Path, dest: Path, config: TexProjectConfig) -> None:
+    """Copy the project at `root` to `dest`, leaving out .texenv/, VCS data and build output."""
+    skip_top = {".texenv"} | {
+        Path(d).parts[0]
+        for d in (config.build.out_dir, config.build.aux_dir, config.build.out2_dir)
+        if d and not Path(d).is_absolute() and Path(d).parts
+    }
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skip = {n for n in names if n in {".git", ".hg", ".svn"}}
+        if Path(directory) == root:
+            skip |= skip_top & set(names)
+        return skip
+
+    shutil.copytree(root, dest, ignore=ignore, symlinks=False)
+
+
+@app.command(
+    name="diff",
+    options_metavar="[OPTIONS] OLD [NEW]",
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+    help=(
+        "Compile a PDF that marks the changes between two versions of the document "
+        "with latexdiff, without git.\n\n"
+        "[cyan]texi diff old/[/cyan]: an older copy of the project against this one.\n\n"
+        "[cyan]texi diff submitted.tex[/cyan]: an older main file (with its \\input "
+        "files beside it) against this project.\n\n"
+        "[cyan]texi diff v1/ v2/[/cyan]: two copies of the project, built with this "
+        "project's settings.\n\n"
+        "Other options go to latexdiff (write them as --option=value), e.g. "
+        "[cyan]--type=CHANGEBAR[/cyan]."
+    ),
+    rich_help_panel="Build",
+)
+def diff(
+    ctx: typer.Context,
+    main: DiffMainOpt = None,
+    output: DiffOutputOpt = None,
+    view: DiffViewOpt = None,
+    keep_tmp: KeepTmpOpt = False,
+    strict: StrictOpt = False,
+    silent: SilentOpt = False,
+    raw: RawOpt = False,
+    debug: DebugOpt = False,
+) -> None:
+    """Diff an older version of the document (a file or a directory) against a newer one."""
+    _intro("texi diff")
+    paths = [a for a in ctx.args if not a.startswith("-")]
+    if not 1 <= len(paths) <= 2:
+        console.print(
+            "[red]Error:[/red] expected OLD [NEW]: a file or directory, then a directory."
+        )
+        raise typer.Exit(code=1)
+    old = Path(paths[0])
+    new = Path(paths[1]) if len(paths) == 2 else Path.cwd()
+    if not new.is_dir():
+        console.print(
+            f"[red]Error:[/red] NEW must be a project directory, not {escape(str(new))}."
+        )
+        raise typer.Exit(code=1)
+    new_label = "this project" if len(paths) == 1 else str(new)
+
+    def prepare(tmp: Path, config: TexProjectConfig, main: str) -> _DiffTrees:
+        project = tmp / "new"
+        _copy_project(new.resolve(), project, config)
+        return _DiffTrees(
+            _path_side(old, config.src_dir, main),
+            _DiffSide(new_label, project / config.src_dir, main),
+            project,
+        )
+
+    _latexdiff_build(
+        prepare,
+        latexdiff_args=[a for a in ctx.args if a.startswith("-")],
+        main=main,
+        output=output,
+        view=view,
+        keep_tmp=keep_tmp,
+        strict=strict,
+        silent=silent,
+        raw=raw,
+    )
+
+
+@app.command(
+    name="git-diff",
+    options_metavar="[OPTIONS] OLD [NEW | --]",
+    cls=_RawArgsCommand,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+    help=(
+        "Like [cyan]texi diff[/cyan], for git revisions.\n\n"
+        "[cyan]texi git-diff HEAD^[/cyan]: previous commit against the latest one.\n\n"
+        "[cyan]texi git-diff HEAD --[/cyan]: latest commit against the working tree.\n\n"
+        "[cyan]texi git-diff main HEAD[/cyan]: branch main against the latest commit.\n\n"
+        "[cyan]texi git-diff --type=CHANGEBAR HEAD^[/cyan]: other options go to latexdiff "
+        "(write them as --option=value)."
+    ),
+    rich_help_panel="Build",
+)
+def git_diff(
+    ctx: typer.Context,
+    main: DiffMainOpt = None,
+    output: DiffOutputOpt = None,
+    view: DiffViewOpt = None,
+    keep_tmp: KeepTmpOpt = False,
+    strict: StrictOpt = False,
+    silent: SilentOpt = False,
+    raw: RawOpt = False,
+    debug: DebugOpt = False,
+) -> None:
+    """Diff two revisions (or a revision and the working tree) with latexdiff and compile the result."""
+    _intro("texi git-diff")
+    cwd = Path.cwd()
+    try:
+        revs = gitdiff.parse_args(ctx.args, dashdash=ctx.meta.get("dashdash", False))
+        top, prefix = gitdiff.repo_info(cwd)
+        old_sha = gitdiff.resolve(revs.old, cwd)
+        new_sha = (
+            None if revs.new == gitdiff.WORKTREE else gitdiff.resolve(revs.new, cwd)
+        )
+    except gitdiff.GitError as e:
+        console.print(f"[red]Error:[/red] {escape(str(e))}")
+        raise typer.Exit(code=1) from e
+    new_label = "the working tree" if new_sha is None else revs.new
+
+    def prepare(tmp: Path, config: TexProjectConfig, main: str) -> _DiffTrees:
+        try:
+            gitdiff.export_rev(old_sha, prefix, tmp / "old", top)
+            if new_sha is None:
+                gitdiff.export_worktree(prefix, tmp / "new", top)
+            else:
+                gitdiff.export_rev(new_sha, prefix, tmp / "new", top)
+        except gitdiff.GitError as e:
+            console.print(f"[red]Error:[/red] {escape(str(e))}")
+            raise typer.Exit(code=1) from e
+        project = tmp / "new" / prefix
+        return _DiffTrees(
+            _DiffSide(revs.old, tmp / "old" / prefix / config.src_dir, main),
+            _DiffSide(new_label, project / config.src_dir, main),
+            project,
+        )
+
+    _latexdiff_build(
+        prepare,
+        latexdiff_args=revs.latexdiff_args,
+        main=main,
+        output=output,
+        view=view,
+        keep_tmp=keep_tmp,
+        strict=strict,
+        silent=silent,
+        raw=raw,
     )
 
 
