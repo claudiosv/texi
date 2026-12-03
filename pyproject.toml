@@ -1,24 +1,24 @@
 [project]
 name = "texi-cli"
-version = "1.0"
+version = "1.0.1"
 description = "An isolated workspace manager for LaTeX projects."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "src/texi/_vendor/pyclack/LICENSE"]
-authors = [{ name = "Claudio Spiess", email = "claudiovspiess@gmail.com" }]
+authors = [{ name = "Claudio Spiess", email = "claudiosv@users.noreply.github.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "typer>=0.29.0",
+    "typer>=0.29.3",
     "rich>=15.0.0",
-    "pydantic>=2.14.3",
-    "inflect>=7.5.0",
+    "pydantic>=2.14.4",
+    "inflect>=7.6.0",
     "sh>=2.4.0",
-    "readchar>=4.0.0",
-    "pymupdf>=2.1",
-    "fonttools>=4.68.0",
+    "readchar>=4.2.2",
+    "fonttools>=4.69.1",
     "hishel[httpx2]>=2.0.0",
-    "httpx2>=2.16.0",
+    "httpx2>=2.17.1",
     "tree-sitter-language-pack>=1.25.0",
+    "pymupdf-lite>=2.2",
 ]
 keywords = ["latex", "texlive", "tlmgr", "latexmk", "workspace"]
 classifiers = [
@@ -43,26 +43,26 @@ module-name = "texi"
 
 [build-system]
 build-backend = "uv_build"
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.13.12,<0.14"]
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.170.17",
+    "hypothesis>=6.170.27",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-randomly>=5.1.0",
     "pytest-timeout>=2.4.0",
-    "ruff>=0.17.4",
-    "ty>=0.0.100",
+    "ruff>=0.17.6",
+    "ty>=1.1.0",
 ]
 docs = [
     "mkdocs>=1.6.1",
     "mkdocs-autorefs>=1.4.5",
     "mkdocs-glightbox>=0.5.3",
     "mkdocs-llmstxt>=0.5.1",
-    "mkdocs-material[imaging]>=9.8.1",
+    "mkdocs-material[imaging]>=9.8.2",
     "mkdocs-minify-plugin>=0.8.0",
-    "mkdocstrings-python>=2.0.10",
+    "mkdocstrings-python>=2.0.11",
     "mkdocstrings[python]>=1.0.8",
 ]
 
