@@ -67,6 +67,19 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@v7
+
+      # The notes are this version's section of CHANGELOG.md; GitHub appends
+      # the list of commits and the compare link.
+      - name: Extract release notes
+        run: |
+          awk -v head="## ${TAG#v}" '
+            index($0, head " ") == 1 || $0 == head { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "No ${TAG#v} section in CHANGELOG.md"; exit 1; }
+
       # Skip creation when a release for this tag was already made by hand.
       - name: Create GitHub release
         run: |
@@ -74,7 +87,7 @@ jobs:
             echo "Release $TAG already exists"
           else
             gh release create "$TAG" --verify-tag --latest --generate-notes \
-              --title "texi ${TAG#v}"
+              --notes-file notes.md --title "texi ${TAG#v}"
           fi
 
       # Only main may deploy to github-pages, so run the docs workflow there.

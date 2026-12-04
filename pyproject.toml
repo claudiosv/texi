@@ -1,6 +1,6 @@
 [project]
 name = "texi-cli"
-version = "1.1.0"
+version = "1.2.0"
 description = "An isolated workspace manager for LaTeX projects."
 readme = "README.md"
 license = "MIT"
@@ -34,6 +34,7 @@ classifiers = [
 Homepage = "https://github.com/claudiosv/texi"
 Repository = "https://github.com/claudiosv/texi"
 "Bug Tracker" = "https://github.com/claudiosv/texi/issues"
+Changelog = "https://github.com/claudiosv/texi/blob/main/CHANGELOG.md"
 
 [project.scripts]
 texi = "texi.cli:app"
