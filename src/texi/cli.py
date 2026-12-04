@@ -16,7 +16,7 @@ import tempfile
 import textwrap
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -796,6 +796,64 @@ def extract_packages_from_tex(cwd: Path, files: list[Path] | None = None) -> lis
     return sorted(packages - local)
 
 
+def babel_options(files: list[Path]) -> list[str]:
+    r"""Options that may name babel languages, if any source loads babel.
+
+    Those of ``\usepackage[..]{babel}`` and, because babel reads global options
+    as languages too, of ``\documentclass[..]``. Every option word is returned
+    (``main=german`` gives ``german``), noise like ``12pt`` included;
+    :func:`language_packages` keeps the ones that name a language.
+    """
+    babel = False
+    package: list[str] = []
+    classes: list[str] = []
+    for tex_file in files:
+        try:
+            src = tex_file.read_bytes()
+        except OSError:
+            continue
+        for inc in texscan.includes(src):
+            if inc.kind == "class":
+                classes += inc.options
+            elif "babel" in inc.names:
+                babel = True
+                package += inc.options
+    return sorted(dict.fromkeys(package + classes)) if babel else []
+
+
+def language_packages(db: tlpdb_mod.Tlpdb, options: Iterable[str]) -> list[str]:
+    """TeX Live ``babel-<lang>`` and ``hyphen-<lang>`` packages for babel ``options``.
+
+    An option names a language when a ``babel-*`` package ships ``<option>.ldf``
+    (``ngerman`` gives babel-german, ``american`` babel-english); otherwise
+    ``babel-<option>`` is tried. Only packages the index knows are returned, so
+    options like ``draft`` or ``a4paper`` drop out.
+    """
+    opts = list(dict.fromkeys(options))
+    try:
+        by_file = db.packages_for_files([f"{o}.ldf" for o in opts], section="runfiles")
+    except sqlite3.Error:
+        by_file = {}
+    found: dict[str, None] = {}
+    for opt in opts:
+        pkgs = [p for p in by_file.get(f"{opt}.ldf", []) if p.startswith("babel-")]
+        if not pkgs and db.has(f"babel-{opt.lower()}"):
+            pkgs = [f"babel-{opt.lower()}"]
+        for pkg in pkgs:
+            found[pkg] = None
+            hyphen = "hyphen-" + pkg.removeprefix("babel-")
+            if db.has(hyphen):
+                found[hyphen] = None
+    return sorted(found)
+
+
+def inferred_language_packages(files: list[Path], console: Console) -> list[str]:
+    """Language packages the sources' babel options call for (none without an index)."""
+    options = babel_options(files)
+    db = _resolver_tlpdb(console) if options else None
+    return language_packages(db, options) if db is not None else []
+
+
 def discover_main_files(cwd: Path, files: list[Path]) -> list[Path]:
     r"""Find .tex entry points declaring ``\documentclass``, relative to cwd."""
     found = []
@@ -860,6 +918,7 @@ def scan(
                     "Resolving to TeX Live packages", done, total
                 ),
             )
+        deps = sorted({*deps, *inferred_language_packages(files, console)})
         _note(title="TeX Live packages", content=[escape(", ".join(deps))])
         config_path = Path.cwd() / "texproject.toml"
         if config_path.exists():
@@ -937,6 +996,10 @@ def init(
                     "Resolving to TeX Live packages", done, total
                 ),
             )
+        dependencies = sorted({
+            *dependencies,
+            *inferred_language_packages(tex_files, console),
+        })
     else:
         dependencies = []
         if tex_files:
@@ -4167,9 +4230,11 @@ def unused(debug: DebugOpt = False) -> None:
     if any(aux.glob("*.bcf")):  # biber runs from latexmk and leaves no input behind
         used |= {"biber", "biblatex"}
     # what the sources name, even if the build did not need a file of it
-    found = extract_packages_from_tex(cwd, _source_files(cwd))
+    sources = _source_files(cwd)
+    found = extract_packages_from_tex(cwd, sources)
     if found:
         used |= set(resolve_dependencies(found, console))
+        used |= set(inferred_language_packages(sources, console))
     g = deptree.read(env_dir, _target_arch(env_dir))
     cats = _categories(env_dir)
     rep = unused_mod.analyze(g, config.dependencies, used, cats)

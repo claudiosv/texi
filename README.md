@@ -10,7 +10,7 @@ An isolated workspace manager for LaTeX projects.
 
 | command | what it does |
 |---|---|
-| `texi init` | Creates `texproject.toml` (`[project]` with `name` = directory name, `src_dir = "src"`), seeding `dependencies` by scanning `.tex` files for `\usepackage`/`\RequirePackage`. |
+| `texi init` | Creates `texproject.toml` (`[project]` with `name` = directory name, `src_dir = "src"`), seeding `dependencies` by scanning `.tex` files for `\usepackage`/`\RequirePackage`, plus language packages inferred from babel options (`\usepackage[english]{babel}` adds `babel-english`, `hyphen-english`). |
 | `texi add <pkg>...` | Adds packages to `dependencies` and installs them. A name that isn't a TeX Live package (e.g. `binhex`) is resolved to the package that ships it (`kastrup`), asking you to confirm or choose. `--sync` runs a full sync afterwards. |
 | `texi search <name>...` | Shows which TeX Live package `texi add` would pick for each name (a package, or a file like `binhex` → `kastrup`) with its description, without installing. Exits 1 if a name has no match. |
 | `texi install <pkg>...` | Like `texi add`, but installs into `.texenv/` without adding the packages to `dependencies`. |
@@ -24,7 +24,7 @@ An isolated workspace manager for LaTeX projects.
 | `texi pdf-fonts outline [PDF ...]` | Converts supported vector glyphs and removes confirmed unused empty fonts. Updates in place with `.bak` backups by default; `-o` or `--no-in-place` writes separately. With no paths, stages changes to recorder-listed PDF inputs and asks for confirmation using a compact file list. |
 | `texi export <markdown\|html\|tex4ht\|latexml\|expand>` | Converts to `build/export/<format>/`: Markdown or HTML via pandoc (with citeproc and MathJax), HTML via TeX4ht (`make4ht`, needs `luaxml`) or LaTeXML (`latexmlc`). |
 | `texi fmt [files]` | Formats `.tex` files under `src_dir` with `tex-fmt`, using the settings in `[tex-fmt]`. `--check` only reports. |
-| `texi scan` | Lists the packages your sources use and their TeX Live packages. |
+| `texi scan` | Lists the packages your sources use and their TeX Live packages, including language packages inferred from babel options. |
 | `texi pdf-fonts substitute PDF FONT` | Replaces a named Type 3 font using an exact Font Book face, matplotlib bundle, or `--font-file` / `--font-name`. Verifies glyph mappings and preserves spacing and positions. Updates in place with a `.bak` by default; `-o` or `--no-in-place` writes separately. |
 | `texi build-tree` | Shows which files the last build actually read, including `.bib` files (`--bib` lists only those). |
 | `texi unused` | Lists `texproject.toml` packages the last build and your sources do not use. |

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 _INCLUDE_RE = re.compile(
-    r"\\(?:usepackage|RequirePackage|documentclass|LoadClass)(?:WithOptions)?"
-    r"(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}"
+    r"\\(?P<cmd>usepackage|RequirePackage|documentclass|LoadClass)(?:WithOptions)?"
+    r"(?:\s*\[(?P<opts>[^\]]*)\])?\s*\{(?P<names>[^}]*)\}"
 )
 #: What a package or class name may look like; drops ``#1``, ``\foo`` and prose.
 _NAME = re.compile(r"[A-Za-z0-9][\w.+-]*(?:/[\w.+-]+)*")
@@ -32,9 +33,11 @@ _MAX_OPTIONS = 4000
 #: the command: blanks and comments, ``[...]`` groups, then the ``{names}``.
 _OPTIONS_THEN_NAMES = re.compile(
     rb"(?:\s|%[^\r\n]*[\r\n])*"
-    rb"(?:\[(?:\\.|%[^\r\n]*[\r\n]|\{[^{}]*\}|[^]\\%{}])*\](?:\s|%[^\r\n]*[\r\n])*)+"
+    rb"((?:\[(?:\\.|%[^\r\n]*[\r\n]|\{[^{}]*\}|[^]\\%{}])*\](?:\s|%[^\r\n]*[\r\n])*)+)"
     rb"\{([^}]*)\}"
 )
+#: One ``[...]`` group of :data:`_OPTIONS_THEN_NAMES`'s options part.
+_BRACKETS = re.compile(rb"\[((?:\\.|%[^\r\n]*[\r\n]|\{[^{}]*\}|[^]\\%{}])*)\]")
 _DOCUMENTCLASS_RE = re.compile(
     r"(?P<declaration>\\documentclass(?![A-Za-z@])"
     r"(?:\s*\[[^\]]*\])?\s*\{[^}]+\})|\\[^\r\n]"
@@ -109,30 +112,73 @@ def prefetch() -> bool:
     return _parser() is not None
 
 
+@dataclass(frozen=True)
+class Include:
+    r"""One ``\usepackage``, ``\RequirePackage``, ``\documentclass`` or ``\LoadClass``."""
+
+    #: ``class`` for ``\documentclass`` and ``\LoadClass``, else ``package``.
+    kind: Literal["package", "class"]
+    #: The package or class names it loads.
+    names: frozenset[str]
+    #: Its options in order: comments dropped, ``key=value`` as ``value``.
+    options: tuple[str, ...]
+
+
 def _names(raw: str) -> set[str]:
     return {n for part in raw.split(",") if _NAME.fullmatch(n := part.strip())}
 
 
-def _by_regex(text: str) -> set[str]:
-    found: set[str] = set()
-    for m in _INCLUDE_RE.finditer(text):
-        found |= _names(m.group(1))
-    return found
+def _options(raw: str) -> tuple[str, ...]:
+    """Option words of a ``[...]`` argument (without the brackets)."""
+    out: list[str] = []
+    for item in _without_comments(raw).split(","):
+        word = item.rsplit("=", 1)[-1].strip().strip("{}").strip()
+        if word:
+            out.append(word)
+    return tuple(out)
 
 
-def _by_tree(parser: Any, src: bytes) -> set[str]:
-    found: set[str] = set()
+def _kind(command: bytes | str) -> Literal["package", "class"]:
+    name = command.decode("utf-8", "ignore") if isinstance(command, bytes) else command
+    return "class" if "Class" in name or "documentclass" in name else "package"
+
+
+def _by_regex(text: str) -> list[Include]:
+    return [
+        Include(
+            _kind(m["cmd"]), frozenset(_names(m["names"])), _options(m["opts"] or "")
+        )
+        for m in _INCLUDE_RE.finditer(text)
+    ]
+
+
+def _text(node: Any) -> str:
+    return node.text.decode("utf-8", "ignore")
+
+
+def _by_tree(parser: Any, src: bytes) -> list[Include]:
+    found: list[Include] = []
     src = _without_nul(src)
     stack = [parser.parse(src).root_node]
     while stack:
         node = stack.pop()
         if node.type in _INCLUDES:
+            cmd = node.child_by_field_name("command")
             group = node.child_by_field_name("paths") or node.child_by_field_name(
                 "path"
             )
+            opts = node.child_by_field_name("options")
+            names: set[str] = set()
             if group is not None:
                 for p in group.children_by_field_name("path"):
-                    found |= _names(p.text.decode("utf-8", "ignore"))
+                    names |= _names(_text(p))
+            found.append(
+                Include(
+                    _kind(cmd.text if cmd is not None else b""),
+                    frozenset(names),
+                    _options(_text(opts)[1:-1]) if opts is not None else (),
+                )
+            )
             continue
         if node.type == "generic_command":
             cmd = node.child_by_field_name("command")
@@ -140,23 +186,51 @@ def _by_tree(parser: Any, src: bytes) -> set[str]:
             if cmd is not None and cmd.text in _GENERIC:
                 for arg in node.children_by_field_name("arg"):
                     if arg.type == "curly_group":
-                        found |= _names(arg.text.decode("utf-8", "ignore")[1:-1])
+                        found.append(
+                            Include(
+                                _kind(cmd.text),
+                                frozenset(_names(_text(arg)[1:-1])),
+                                (),
+                            )
+                        )
                         break
                 else:
                     # bounded, so many unclosed ``[`` do not cost quadratic time
                     end = cmd.end_byte + _MAX_OPTIONS
                     if m := _OPTIONS_THEN_NAMES.match(src, cmd.end_byte, end):
-                        found |= _names(m[1].decode("utf-8", "ignore"))
+                        opts = tuple(
+                            word
+                            for b in _BRACKETS.finditer(m[1])
+                            for word in _options(b[1].decode("utf-8", "ignore"))
+                        )
+                        found.append(
+                            Include(
+                                _kind(cmd.text),
+                                frozenset(_names(m[2].decode("utf-8", "ignore"))),
+                                opts,
+                            )
+                        )
         stack.extend(node.children)
+    found.reverse()  # the stack visits the last child first
     return found
 
 
-def loaded_names(src: bytes) -> set[str]:
-    r"""Names in ``\usepackage``, ``\RequirePackage``, ``\documentclass`` and ``\LoadClass``."""
+def includes(src: bytes) -> list[Include]:
+    r"""Every package and class load of a source, with its options.
+
+    Covers ``\usepackage``, ``\RequirePackage``, ``\documentclass``,
+    ``\LoadClass`` and their ``WithOptions`` forms, outside comments and
+    verbatim-like environments (see the module docstring).
+    """
     parser = _parser()
     if parser is None:
         return _by_regex(src.decode("utf-8", "ignore"))
     return _by_tree(parser, src)
+
+
+def loaded_names(src: bytes) -> set[str]:
+    r"""Names in ``\usepackage``, ``\RequirePackage``, ``\documentclass`` and ``\LoadClass``."""
+    return {name for inc in includes(src) for name in inc.names}
 
 
 def unclosed_braces(text: str) -> list[int] | None:

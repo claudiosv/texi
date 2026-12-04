@@ -44,7 +44,7 @@ texi sync      # install dependencies into .texenv/
 texi build     # compile
 ```
 
-`texi init` creates `texproject.toml` and seeds `dependencies` by scanning your `.tex` files for `\usepackage` and `\RequirePackage`. Add packages later with `texi add <pkg>`.
+`texi init` creates `texproject.toml` and seeds `dependencies` by scanning your `.tex` files for `\usepackage` and `\RequirePackage`, and infers language packages (`babel-english`, ...) from babel options. Add packages later with `texi add <pkg>`.
 
 ## Example `texproject.toml`
 
