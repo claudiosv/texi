@@ -11,6 +11,8 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+import fakehttp
+
 from texi import reposig
 from texi import tlpdb as tl
 
@@ -89,7 +91,7 @@ def test_a_checksum_that_does_not_match_never_reaches_gpgv(
 
 
 def _missing(url: str) -> bytes:
-    raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
+    raise FileNotFoundError(url)  # what tlpdb's fetch raises for an HTTP 404
 
 
 outcomes = st.sampled_from(["verified", "expired", "unsigned", "bad"])
@@ -185,7 +187,7 @@ def test_cache_never_holds_a_rejected_index(
                 if url.endswith(".xz"):
                     return Resp(lzma.compress(text), url)
                 if outcome == "unsigned":
-                    return _missing(url)
+                    raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
                 return Resp(hashlib.sha512(text).hexdigest().encode(), url)
 
             def run(*args: object, outcome=outcome) -> str:
@@ -194,7 +196,7 @@ def test_cache_never_holds_a_rejected_index(
                     raise reposig.SignatureError(msg)
                 return str(outcome)
 
-            mp.setattr(tl, "urlopen", urlopen)
+            fakehttp.serve(mp, urlopen)
             mp.setattr(reposig, "_run_gpgv", run)
             gpgv = None if outcome is None else "gpgv"
             mp.setattr(reposig, "find_gpgv", lambda gpgv=gpgv: gpgv)

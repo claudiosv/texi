@@ -12,7 +12,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -119,7 +118,8 @@ def check(
     gpgv
         Path of the program, or None if there is none.
     fetch
-        Downloads a URL; raises OSError (URLError) on failure.
+        Downloads a URL; raises FileNotFoundError when the server has no such
+        file (HTTP 404) and OSError on any other failure.
 
     Raises
     ------
@@ -145,15 +145,9 @@ def _check_files(
     def optional(target: str) -> bytes | None:
         try:
             return fetch(target)
-        except urllib.error.HTTPError as e:
-            e.close()
-            if e.code == 404:
-                return None
-            msg = f"cannot download {target}: HTTP {e.code}"
-            raise SignatureError(msg) from e
+        except FileNotFoundError:
+            return None
         except OSError as e:
-            if isinstance(getattr(e, "reason", None), FileNotFoundError):
-                return None
             msg = f"cannot download {target}: {e}"
             raise SignatureError(msg) from e
 

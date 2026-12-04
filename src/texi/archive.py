@@ -74,6 +74,13 @@ class ArchiveError(Exception):
     """A package could not be fetched, verified or installed from the store."""
 
 
+class ChecksumMismatchError(ArchiveError):
+    """A download's sha512 differs from the package index on every attempt.
+
+    Either the mirrors are behind the index, or the index is behind the mirrors.
+    """
+
+
 def _check_field(what: str, value: str, pattern: re.Pattern[str]) -> str:
     """``value`` if it matches ``pattern``, else raise ArchiveError."""
     if not pattern.fullmatch(value):
@@ -229,7 +236,7 @@ def _download(
     if verify and digest.hexdigest() != expected.lower():
         dest.unlink(missing_ok=True)
         msg = f"sha512 mismatch for {url}"
-        raise ArchiveError(msg)
+        raise ChecksumMismatchError(msg)
     return digest.hexdigest()
 
 
@@ -302,8 +309,9 @@ def fetch(
     Raises
     ------
     ArchiveError
-        No checksum in the index, download failure, checksum mismatch or a bad
-        archive. Nothing is left in the store in that case.
+        No checksum in the index, download failure, checksum mismatch
+        (:class:`ChecksumMismatchError`) or a bad archive. Nothing is left in
+        the store in that case.
     """
     checksum = container_checksum(pkg)
     if not checksum:
@@ -342,16 +350,11 @@ def fetch(
                 )
                 break
             except ArchiveError as e:
+                if progress:  # not "done": this attempt failed
+                    progress(label, 0, 0)
                 if attempt == len(RETRY_DELAYS):
-                    hint = (
-                        "; the mirrors look out of date. Pin one with "
-                        'repository = "https://<mirror>/CTAN/systems/texlive/tlnet" '
-                        "in texproject.toml, or set verify_checksums = false"
-                        if "sha512 mismatch" in str(e)
-                        else ""
-                    )
-                    msg = f"{e} (gave up after {attempt + 1} attempts{hint})"
-                    raise ArchiveError(msg) from e
+                    msg = f"{e} (gave up after {attempt + 1} attempts)"
+                    raise type(e)(msg) from e
                 delay = RETRY_DELAYS[attempt]
                 if notice:
                     notice(
@@ -872,6 +875,8 @@ class Result:
     fallback: dict[str, str] = field(default_factory=dict)
     #: Packages that could not be fetched, verified or cloned (a yellow notice has the reason).
     failed: list[str] = field(default_factory=list)
+    #: Of those (and of failed updates), packages whose download never matched the index's sha512.
+    mismatched: list[str] = field(default_factory=list)
     #: ``name -> reason`` for packages left out on purpose (foreign architecture, not relocatable).
     skipped: dict[str, str] = field(default_factory=dict)
     #: What the post-install actions did (maps, formats, hyphenation, scripts); None if none ran.
@@ -1010,6 +1015,26 @@ def _newer(index_rev: str, installed: int) -> bool:
         return int(index_rev) > installed
     except ValueError:
         return False
+
+
+def _mismatch_hint(db: tlpdb.Tlpdb) -> str:
+    """Why a download keeps disagreeing with ``db``, and what to do about it."""
+    if getattr(db, "from_cache", False):
+        when = f" from {db.fetched:%Y-%m-%d %H:%M}" if db.fetched else ""
+        why = (
+            " because the repository could not be reached"
+            if getattr(db, "offline", False)
+            else ""
+        )
+        return (
+            f". The package index is a cached copy{when} (used{why}); the package "
+            "has probably changed since. Run texi sync again once the index downloads"
+        )
+    return (
+        ". The mirrors look older than the package index. Pin one with "
+        'repository = "https://<mirror>/CTAN/systems/texlive/tlnet" in '
+        "texproject.toml, or set verify_checksums = false"
+    )
 
 
 def install_packages(
@@ -1155,13 +1180,18 @@ def install_packages(
                 )
             tree.install(pkg, entry)
         except (ArchiveError, OSError) as e:
+            reason = str(e)
+            if isinstance(e, ChecksumMismatchError):
+                result.mismatched.append(name)
+                reason += _mismatch_hint(db)
             if name in updates:
                 warn(
-                    f"Could not update {name}, keeping r{installed_revision(env_dir, name)}: {e}"
+                    f"Could not update {name}, keeping "
+                    f"r{installed_revision(env_dir, name)}: {reason}"
                 )
             else:
                 result.failed.append(name)
-                warn(f"{name}: install failed: {e}")
+                warn(f"{name}: install failed: {reason}")
             continue
         result.installed.append(name)
         if fresh:

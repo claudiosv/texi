@@ -107,8 +107,9 @@ def _load(
             f"[orange1]⚠ {escape(db.signature_warning)}[/orange1]", soft_wrap=True
         )
     if db.offline:
+        because = f" ({escape(db.offline_reason)})" if db.offline_reason else ""
         err_console.print(
-            "[orange1]⚠ Could not reach the server; using the cached copy "
+            f"[orange1]⚠ Could not reach the server{because}; using the cached copy "
             f"({escape(str(db.cache_path))}).[/orange1]"
         )
     return db

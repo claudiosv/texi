@@ -474,7 +474,7 @@ def test_sync_says_where_the_index_comes_from(
     db.from_cache = False
     db.offline = False
 
-    def load(repo, refresh=False, progress=None):
+    def load(repo, refresh=False, progress=None, notice=None):
         if progress:
             progress(5, 10)
         return db

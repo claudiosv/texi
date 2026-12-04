@@ -12,6 +12,8 @@ from typing import Never, Self
 import pytest
 from typer.testing import CliRunner
 
+import fakehttp
+
 from texi import tlpdb as tl
 from texi.cli import app
 
@@ -326,7 +328,7 @@ def test_remote_download_then_cache_hit(
         assert req.get_header("User-agent").startswith("texi (+https://github.com/")
         return FakeResp(_xz(), FINAL, {"ETag": '"abc"', "Last-Modified": "Mon"})
 
-    monkeypatch.setattr(tl, "urlopen", fake)
+    fakehttp.serve(monkeypatch, fake)
     db = tl.load(REPO + "/")
     assert len(db.packages) == 9
     assert db.source == FINAL  # the redirected URI
@@ -347,8 +349,8 @@ def test_remote_download_then_cache_hit(
 def test_remote_stale_cache_conditional_get_304(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        tl, "urlopen", lambda req, timeout: FakeResp(_xz(), FINAL, {"ETag": '"abc"'})
+    fakehttp.serve(
+        monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {"ETag": '"abc"'})
     )
     tl.load(REPO)
     meta = next(cache.glob("*.json"))
@@ -362,7 +364,7 @@ def test_remote_stale_cache_conditional_get_304(
         seen["inm"] = req.get_header("If-none-match")
         raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(tl, "urlopen", fake304)
+    fakehttp.serve(monkeypatch, fake304)
     db = tl.load(REPO)
     assert seen["inm"] == '"abc"'
     assert db.from_cache
@@ -380,18 +382,60 @@ def test_remote_stale_cache_conditional_get_304(
 def test_remote_offline_uses_cache(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
     tl.load(REPO)
 
     def boom(req, timeout) -> Never:  # type: ignore[no-untyped-def]
         msg = "no network"
         raise urllib.error.URLError(msg)
 
-    monkeypatch.setattr(tl, "urlopen", boom)
+    fakehttp.serve(monkeypatch, boom)
     db = tl.load(REPO, refresh=True)
     assert db.from_cache
     assert db.offline
     assert len(db.packages) == 9
+
+
+def test_remote_retries_a_failed_download(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def flaky(req, timeout):  # type: ignore[no-untyped-def]
+        calls.append(req.full_url)
+        if len(calls) == 1:
+            msg = "certificate verify failed"
+            raise urllib.error.URLError(msg)
+        return FakeResp(_xz(), FINAL, {})
+
+    fakehttp.serve(monkeypatch, flaky)
+    notes: list[str] = []
+    db = tl.load(REPO, notice=notes.append)
+    assert not db.from_cache
+    assert len(calls) == 2
+    assert len(notes) == 1
+    assert "certificate verify failed" in notes[0]
+    assert "retrying" in notes[0]
+
+
+def test_remote_offline_reports_why(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    tl.load(REPO)
+    calls: list[str] = []
+
+    def down(req, timeout) -> Never:  # type: ignore[no-untyped-def]
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 503, "Busy", {}, None)  # type: ignore[arg-type]
+
+    fakehttp.serve(monkeypatch, down)
+    db = tl.load(REPO, refresh=True)
+    assert db.offline
+    assert len(calls) == len(tl.INDEX_RETRY_DELAYS) + 1
+    assert db.offline_reason is not None
+    assert "HTTP 503" in db.offline_reason
+    assert "gave up after" in db.offline_reason
 
 
 def test_remote_offline_no_cache(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -399,7 +443,7 @@ def test_remote_offline_no_cache(cache: Path, monkeypatch: pytest.MonkeyPatch) -
         msg = "no network"
         raise urllib.error.URLError(msg)
 
-    monkeypatch.setattr(tl, "urlopen", boom)
+    fakehttp.serve(monkeypatch, boom)
     with pytest.raises(tl.TlpdbError, match="offline"):
         tl.load(REPO)
 
@@ -407,9 +451,8 @@ def test_remote_offline_no_cache(cache: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_remote_corrupt_download_not_cached(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        tl,
-        "urlopen",
+    fakehttp.serve(
+        monkeypatch,
         lambda req, timeout: FakeResp(b"\xfd7zXZ\x00garbage", FINAL, {}),
     )
     with pytest.raises(tl.TlpdbError):
@@ -418,7 +461,7 @@ def test_remote_corrupt_download_not_cached(
 
 
 def _prime(monkeypatch: pytest.MonkeyPatch) -> tl.Tlpdb:
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
     return tl.load(REPO)
 
 
@@ -427,7 +470,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
         msg = "network used"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(tl, "urlopen", boom)
+    fakehttp.serve(monkeypatch, boom)
 
 
 def test_index_layout(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -519,8 +562,8 @@ def test_corrupt_index_and_xz_redownloads(
     db2.close()
     db2.index_path.write_bytes(b"garbage")  # type: ignore[union-attr]
     db2.cache_path.write_bytes(b"\xfd7zXZ\x00garbage")  # type: ignore[union-attr]
-    monkeypatch.setattr(
-        tl, "urlopen", lambda req, timeout: (_ for _ in ()).throw(OSError("down"))
+    fakehttp.serve(
+        monkeypatch, lambda req, timeout: (_ for _ in ()).throw(OSError("down"))
     )
     with pytest.raises(tl.TlpdbError, match="offline"):
         tl.load(REPO)
@@ -556,7 +599,7 @@ def test_failed_build_leaves_no_partial_index(
         raise sqlite3.OperationalError(msg)
 
     monkeypatch.setattr(tl, "_populate", broken)
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
     with pytest.raises(tl.TlpdbError, match="cannot build the index"):
         tl.load(REPO)
     assert not list(cache.glob("*.sqlite"))
@@ -575,7 +618,7 @@ def test_stale_index_after_304_uses_new_fetch_time(
     def fake304(req, timeout) -> Never:  # type: ignore[no-untyped-def]
         raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(tl, "urlopen", fake304)
+    fakehttp.serve(monkeypatch, fake304)
     db = tl.load(REPO)
     assert db.fetched is not None
     assert (datetime.now(UTC) - db.fetched).total_seconds() < 60
@@ -745,7 +788,7 @@ def test_cli_group_without_subcommand_runs_stats(
 ) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
     r = cli()
     assert r.exit_code == 0, r.output
     flat = r.output.replace("\n", "")
@@ -765,7 +808,7 @@ def test_cli_offline_without_cache(
         msg = "no network"
         raise urllib.error.URLError(msg)
 
-    monkeypatch.setattr(tl, "urlopen", boom)
+    fakehttp.serve(monkeypatch, boom)
     r = cli("stats", "-r", REPO)
     assert r.exit_code == 1
     assert "Error" in r.output
@@ -786,7 +829,7 @@ def test_cli_repository_from_project(
         urls.append(req.full_url)
         return FakeResp(_xz(), req.full_url, {})
 
-    monkeypatch.setattr(tl, "urlopen", fake)
+    fakehttp.serve(monkeypatch, fake)
     r = cli("stats")
     assert r.exit_code == 0, r.output
     assert urls == [REPO + "/tlpkg/texlive.tlpdb.xz"]
@@ -894,7 +937,7 @@ def test_refresh_reports_whether_the_download_differs(
         def geturl(self) -> str:
             return "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"
 
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout=None: Resp(current["b"]))
+    fakehttp.serve(monkeypatch, lambda req, timeout=None: Resp(current["b"]))
     assert tl.load_remote("https://r.example/tlnet", refresh=True).changed is None
     assert tl.load_remote("https://r.example/tlnet", refresh=True).changed is False
     current["b"] = body("2")
@@ -926,7 +969,7 @@ def test_older_download_from_a_stale_mirror_is_not_kept(
         calls.append(1)
         return Resp(served[min(len(calls), len(served)) - 1])
 
-    monkeypatch.setattr(tl, "urlopen", fake)
+    fakehttp.serve(monkeypatch, fake)
     assert (
         tl.load_remote("https://r.example/tlnet", refresh=True).revisions()["pkg"]
         == 200
@@ -961,7 +1004,7 @@ def test_remote_download_reports_progress(
         def geturl(self) -> str:
             return "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"
 
-    monkeypatch.setattr(tl, "urlopen", lambda req, timeout=None: Resp(data))
+    fakehttp.serve(monkeypatch, lambda req, timeout=None: Resp(data))
     seen: list[tuple[int, int]] = []
     tl.load_remote(
         "https://r.example/tlnet",

@@ -76,6 +76,16 @@ TREE_TOOLS = frozenset({
     "texlua",
 })
 
+#: The TeX Live package that puts each of :data:`TREE_TOOLS` into a tree.
+TOOL_PACKAGES: Mapping[str, str] = {
+    "updmap": "texlive-scripts",
+    "updmap-sys": "texlive-scripts",
+    "fmtutil": "texlive-scripts",
+    "fmtutil-sys": "texlive-scripts",
+    "kpsewhich": "kpathsea",
+    "texlua": "luatex",
+}
+
 #: ``--no-error-if-no-engine`` value (``TLConfig::PartialEngineSupport``).
 PARTIAL_ENGINES = "luametatex,luajithbtex,luajittex,mfluajit,xetex"
 
@@ -659,25 +669,36 @@ class _Run:
         self.pending: _Pending | None = None
         self.hyphens_incomplete = False
         self.variables: dict[str, str | None] = {}
+        #: :data:`TREE_TOOLS` found missing from a standalone tree (reported once each).
+        self.missing_tools: set[str] = set()
 
     def warn(self, msg: str) -> None:
         self.out.warnings.append(msg)
         self.notice(msg)
 
-    def run(self, cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
+    def run(
+        self, cmd: list[str], *, skipped: str = ""
+    ) -> subprocess.CompletedProcess[str] | None:
         """Run ``cmd`` in the tree's environment; None if the program does not exist.
 
         In a standalone tree the TeX Live tools must come from the tree. A missing
-        or dangling one is reported and never replaced by a system tool, which would
-        read the tree through ``TEXMFROOT`` and fail in confusing ways.
+        or dangling one is reported (once per tool, naming the package that
+        provides it and what ``skipped`` says is left undone) and never replaced
+        by a system tool, which would read the tree through ``TEXMFROOT`` and
+        fail in confusing ways. The tool is then in :attr:`missing_tools`.
         """
-        if self.standalone and cmd[0] in TREE_TOOLS:
-            exe = shutil.which(cmd[0], path=self.env.get("PATH"))
+        tool = cmd[0]
+        if self.standalone and tool in TREE_TOOLS:
+            exe = shutil.which(tool, path=self.env.get("PATH"))
             if exe is None or self.root not in Path(exe).parents:
-                self.warn(
-                    f"{cmd[0]} is missing from the tree (a package did not install); "
-                    "not using the system's"
-                )
+                if tool not in self.missing_tools:
+                    self.missing_tools.add(tool)
+                    pkg = TOOL_PACKAGES.get(tool, "a package")
+                    then = f"; {skipped}" if skipped else ""
+                    self.warn(
+                        f"{tool} is missing from the tree because {pkg} did not "
+                        f"install{then} (the system's {tool} is not used for this tree)"
+                    )
                 return None
         self.out.ran.append(cmd)
         self.log("running " + " ".join(cmd))
@@ -963,9 +984,10 @@ def _build_formats(ctx: _Run, selected: dict[str, FormatDef]) -> set[str]:
         refresh = read_installation_option(ctx.tlpdb, "create_formats") == "0"
         if refresh:
             cmd.append("--refresh")
-        r = ctx.run(cmd)
+        r = ctx.run(cmd, skipped="formats deferred")
         if r is None:
-            ctx.warn(f"{tool} not found: formats deferred")
+            if tool not in ctx.missing_tools:
+                ctx.warn(f"{tool} not found: formats deferred")
         else:
             for line in status.read_text(
                 encoding="utf-8", errors="replace"
@@ -990,10 +1012,11 @@ def _build_formats(ctx: _Run, selected: dict[str, FormatDef]) -> set[str]:
 
 def _run_updmap(ctx: _Run) -> None:
     tool = f"updmap-{ctx.suffix}"
-    r = ctx.run([tool])
+    r = ctx.run([tool], skipped="font maps not updated")
     if r is None:
         ctx.out.maps_failed = True
-        ctx.warn(f"{tool} not found: font maps not updated")
+        if tool not in ctx.missing_tools:
+            ctx.warn(f"{tool} not found: font maps not updated")
     elif r.returncode != 0:
         ctx.out.maps_failed = True
         ctx.warn(

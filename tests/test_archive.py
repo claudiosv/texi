@@ -660,10 +660,53 @@ def test_first_download_uses_the_index_mirror_then_the_redirector() -> None:
     assert "retrying" in notes[0]
 
 
-def test_giving_up_on_a_mismatch_suggests_pinning() -> None:
+def test_giving_up_on_a_mismatch_raises_checksum_mismatch() -> None:
     db = tlpdb.parse_tlpdb(_db_text())
-    with pytest.raises(archive.ArchiveError, match="Pin one with"):
+    with pytest.raises(archive.ChecksumMismatchError, match="gave up after 5 attempts"):
         archive.fetch(REPO, db.get("bar"), client=make_client(corrupt=True))
+
+
+def test_a_mismatch_against_a_fresh_index_suggests_pinning(
+    tmp_path: Path, store: Path
+) -> None:
+    notes: list[str] = []
+    labels: list[tuple[str, int, int]] = []
+    res = run(
+        tlpdb.parse_tlpdb(_db_text()),
+        new_env(tmp_path),
+        roots=["bar"],
+        client=_stale_client(),
+        notice=notes.append,
+        progress=lambda *a: labels.append(a),
+    )
+    assert res.failed == res.mismatched == ["bar"]
+    assert any("Pin one with" in n for n in notes)
+    # the bytes arrived but the package did not: the line must not end in "done"
+    last = [a for a in labels if a[0] == "Downloading bar"][-1]
+    assert last[2] == 0
+
+
+def test_a_mismatch_against_a_cached_index_blames_the_index(
+    tmp_path: Path, store: Path
+) -> None:
+    from datetime import UTC, datetime
+
+    db = tlpdb.parse_tlpdb(_db_text())
+    db.from_cache = db.offline = True
+    db.fetched = datetime(2026, 12, 3, 19, 26, tzinfo=UTC)
+    notes: list[str] = []
+    res = run(
+        db,
+        new_env(tmp_path),
+        roots=["bar"],
+        client=_stale_client(),
+        notice=notes.append,
+    )
+    assert res.mismatched == ["bar"]
+    note = next(n for n in notes if "install failed" in n)
+    assert "cached copy from 2026-12-03 19:26" in note
+    assert "could not be reached" in note
+    assert "Pin one with" not in note
 
 
 def _formatter_tgz(payload: bytes = b"#!/bin/sh\necho tex-fmt\n") -> bytes:

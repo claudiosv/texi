@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import getpass
 import hashlib
@@ -555,7 +556,11 @@ def _reset_tlpdb_memo() -> None:
     _tlpdb_memo = _TLPDB_UNSET
 
 
-def _resolver_tlpdb(console: Console, refresh: bool = False) -> tlpdb_mod.Tlpdb | None:
+def _resolver_tlpdb(
+    console: Console,
+    refresh: bool = False,
+    prog: ShimmerProgress | None = None,
+) -> tlpdb_mod.Tlpdb | None:
     """The TeX Live package index for name lookups, loaded once per process.
 
     Uses the cached index (building it from a download when there is none yet).
@@ -563,6 +568,7 @@ def _resolver_tlpdb(console: Console, refresh: bool = False) -> tlpdb_mod.Tlpdb 
     so an unchanged index costs almost nothing) and falls back to the cache when
     the repository cannot be reached.
     None when it cannot be loaded; callers then fall back to CTAN.
+    A refresh shows its download in `prog` if given (only one may be live).
     """
     global _tlpdb_memo
     if _tlpdb_memo is not _TLPDB_UNSET and not refresh:
@@ -576,13 +582,16 @@ def _resolver_tlpdb(console: Console, refresh: bool = False) -> tlpdb_mod.Tlpdb 
             console.print(
                 f"[blue]Fetching the latest package index from {escape(repo)}[/blue]"
             )
-            with ShimmerProgress(console) as prog:
+            with (
+                contextlib.nullcontext(prog) if prog else ShimmerProgress(console)
+            ) as shown:
                 db = tlpdb_mod.load(
                     repo,
                     refresh=True,
-                    progress=lambda done, total: prog.on_progress(
+                    progress=lambda done, total: shown.on_progress(
                         "Fetching the latest package index", done, total
                     ),
+                    notice=lambda m: console.print(f"[yellow]{escape(m)}[/yellow]"),
                 )
             _report_index(console, db, repo)
         else:
@@ -640,9 +649,11 @@ def _report_index(console: Console, db: tlpdb_mod.Tlpdb, repo: str) -> None:
     via = f" (via {escape(mirror)})" if mirror.rstrip("/") != repo.rstrip("/") else ""
     if getattr(db, "offline", False):
         when = f" from {db.fetched:%Y-%m-%d %H:%M}" if db.fetched else ""
+        why = getattr(db, "offline_reason", None)
+        because = f" ({escape(why)})" if why else ""
         console.print(
-            f"[yellow]Could not reach {escape(repo)}; using the cached package index"
-            f"{when}.[/yellow]"
+            f"[yellow]Could not reach {escape(repo)}{because}; using the cached "
+            f"package index{when}.[/yellow]"
         )
     elif getattr(db, "stale_mirror", False):
         console.print(
@@ -1355,6 +1366,18 @@ def _target_arch(env_dir: Path) -> str | None:
     return tlpdb_mod.system_arch()
 
 
+def _merge_results(first: archive.Result, retry: archive.Result) -> archive.Result:
+    """One result for an install and its retry against a newer index."""
+    return dataclasses.replace(
+        retry,
+        installed=first.installed + retry.installed,
+        downloaded=first.downloaded + retry.downloaded,
+        updated=first.updated + retry.updated,
+        recorded=list(dict.fromkeys(first.recorded + retry.recorded)),
+        skipped={**first.skipped, **retry.skipped},
+    )
+
+
 def _archive_install(
     prog: ShimmerProgress,
     repository: str | None,
@@ -1388,22 +1411,34 @@ def _archive_install(
         if DEBUG:
             console.print(f"[dim]{escape(msg)}[/dim]")
 
-    result = archive.install_packages(
-        db,
-        repo,
-        roots,
-        env_dir,
-        standalone=standalone,
-        # a usertree sits over the system TeX Live: read its tlpdb
-        system_installed=None if standalone else tlpdb_mod.system_installed,
-        update=update,
-        arch=_target_arch(env_dir),
-        infrastructure=infrastructure or standalone,
-        verify=bool(project and project.verify_checksums),
-        progress=progress,
-        log=log,
-        notice=lambda m: console.print(f"[yellow]{escape(m)}[/yellow]"),
-    )
+    def install(index: tlpdb_mod.Tlpdb) -> archive.Result:
+        return archive.install_packages(
+            index,
+            repo,
+            roots,
+            env_dir,
+            standalone=standalone,
+            # a usertree sits over the system TeX Live: read its tlpdb
+            system_installed=None if standalone else tlpdb_mod.system_installed,
+            update=update,
+            arch=_target_arch(env_dir),
+            infrastructure=infrastructure or standalone,
+            verify=bool(project and project.verify_checksums),
+            progress=progress,
+            log=log,
+            notice=lambda m: console.print(f"[yellow]{escape(m)}[/yellow]"),
+        )
+
+    result = install(db)
+    if result.mismatched and db.from_cache:
+        # The cached index may predate the packages the mirrors now serve.
+        console.print(
+            "[blue]Fetching the latest package index to retry "
+            f"{escape(', '.join(result.mismatched))}[/blue]"
+        )
+        fresh = _resolver_tlpdb(console, refresh=True, prog=prog)
+        if fresh is not None and not fresh.from_cache:
+            result = _merge_results(result, install(fresh))
     if result.installed:
         try:
             lsr.write_all(archive.mktexlsr_targets(env_dir, standalone=standalone))

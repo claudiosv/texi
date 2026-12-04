@@ -601,8 +601,15 @@ def test_missing_standalone_updmap_retries_without_system_fallback(
     env = standalone_env(tmp_path)
     tool = env / "bin" / ARCH / "updmap-sys"
     tool.unlink()
-    result = install(env, ["fontpkg"], standalone=True)
+    notes: list[str] = []
+    result = install(env, ["fontpkg"], standalone=True, notice=notes.append)
     assert result.actions.maps_failed
+    about = [n for n in notes if "updmap-sys" in n]
+    assert (
+        len(about) == 1
+    )  # one line saying what is missing, why and what is left undone
+    assert "texlive-scripts did not install" in about[0]
+    assert "font maps not updated" in about[0]
     assert pending(env)["maps"]
     assert shims.calls("updmap-sys") == []
     assert (env / "texmf-dist/web2c/updmap.cfg").is_file()

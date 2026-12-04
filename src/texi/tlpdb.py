@@ -19,7 +19,7 @@ import os
 import re
 import sqlite3
 import subprocess
-import urllib.error
+import time
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -28,8 +28,9 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Self
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, unquote, urlparse
+
+import httpx2
 
 from texi import reposig
 from texi.resolver import is_pseudo_record
@@ -347,6 +348,8 @@ class Tlpdb:
         True when served from the cache without a fresh download.
     offline
         True when the cache was used because the network failed.
+    offline_reason
+        When ``offline``: why the download failed. None otherwise.
     previous_revisions
         After a fresh download: ``name -> revision`` of the index it replaced, or None.
     stale_mirror
@@ -385,6 +388,7 @@ class Tlpdb:
         self.cache_path: Path | None = None
         self.from_cache = False
         self.offline = False
+        self.offline_reason: str | None = None
         self.changed: bool | None = None
         self.stale_mirror = False
         self.signature_warning: str | None = None
@@ -1360,19 +1364,142 @@ def has_cache(repository: str) -> bool:
     return any((cache_dir() / f"{key}.{ext}").is_file() for ext in ("sqlite", "xz"))
 
 
-def _read_body(resp: Any, progress: Callable[[int, int], None] | None) -> bytes:
-    """Read a response, reporting ``(bytes_done, bytes_total)`` (total 0 if unknown)."""
-    if progress is None:
-        return resp.read()
-    total = int(resp.headers.get("Content-Length") or 0)
-    chunks: list[bytes] = []
-    done = 0
-    progress(0, total)
-    while chunk := resp.read(1 << 16):
-        chunks.append(chunk)
-        done += len(chunk)
-        progress(done, total)
-    return b"".join(chunks)
+#: Seconds to wait before each retry of a failed index download (``len + 1``
+#: attempts). mirror.ctan.org sends each request to another mirror, so a retry
+#: usually gets past one with a broken certificate, a timeout or a missing file.
+INDEX_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
+
+
+def _transport() -> httpx2.BaseTransport:
+    """Transport of index downloads (tests replace it with ``httpx2.MockTransport``)."""
+    return httpx2.HTTPTransport()
+
+
+def _client() -> httpx2.Client:
+    return httpx2.Client(
+        transport=_transport(),
+        follow_redirects=True,
+        timeout=httpx2.Timeout(TIMEOUT, read=120.0),
+        headers={"User-Agent": USER_AGENT},
+    )
+
+
+@dataclass(frozen=True)
+class _Response:
+    body: bytes
+    url: str  # after redirects
+    etag: str | None = None
+    last_modified: str | None = None
+
+
+class _NotModified(Exception):
+    """The server answered 304 to a conditional request."""
+
+
+class _FetchError(Exception):
+    """A download failed; the message says why (and from which mirror)."""
+
+    def __init__(self, reason: str, status: int | None = None) -> None:
+        super().__init__(reason)
+        self.status = status
+
+
+def _via(where: str, url: str) -> str:
+    """`` from <mirror>`` when a redirect led away from ``url``."""
+    return "" if where == url else f" from {where}"
+
+
+def _request_url(e: httpx2.HTTPError, url: str) -> str:
+    try:
+        return str(e.request.url)
+    except RuntimeError:  # no request attached
+        return url
+
+
+def _get(
+    client: httpx2.Client,
+    url: str,
+    headers: Mapping[str, str] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> _Response:
+    """GET ``url`` once, reporting ``(bytes_done, bytes_total)`` (total 0 if unknown).
+
+    Raises
+    ------
+    _NotModified
+        On a 304 answer.
+    _FetchError
+        On any other failure; ``status`` is the HTTP status, None if no answer came.
+    """
+    if url.startswith("file://"):
+        path = Path(unquote(urlparse(url).path))
+        try:
+            return _Response(path.read_bytes(), url)
+        except FileNotFoundError as e:
+            msg = f"{path} does not exist"
+            raise _FetchError(msg, 404) from e
+        except OSError as e:
+            msg = f"cannot read {path}: {e}"
+            raise _FetchError(msg) from e
+    try:
+        with client.stream("GET", url, headers=headers) as r:
+            if r.status_code == 304:
+                raise _NotModified
+            r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            chunks: list[bytes] = []
+            done = 0
+            if progress:
+                progress(0, total)
+            for chunk in r.iter_bytes(1 << 16):
+                chunks.append(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+            return _Response(
+                b"".join(chunks),
+                str(r.url),
+                r.headers.get("ETag"),
+                r.headers.get("Last-Modified"),
+            )
+    except httpx2.HTTPStatusError as e:
+        resp = e.response
+        msg = f"HTTP {resp.status_code} {resp.reason_phrase}{_via(str(resp.url), url)}"
+        raise _FetchError(msg, resp.status_code) from e
+    except httpx2.HTTPError as e:
+        detail = str(e) or "no details"
+        msg = f"{type(e).__name__} ({detail}){_via(_request_url(e, url), url)}"
+        raise _FetchError(msg) from e
+    except httpx2.InvalidURL as e:
+        msg = f"invalid URL {url}: {e}"
+        raise _FetchError(msg) from e
+
+
+def _get_retrying(
+    client: httpx2.Client,
+    url: str,
+    headers: Mapping[str, str] | None,
+    progress: Callable[[int, int], None] | None,
+    notice: Callable[[str], None] | None,
+) -> _Response:
+    """:func:`_get` with retries after :data:`INDEX_RETRY_DELAYS`; a 304 is not retried."""
+    delays = () if url.startswith("file://") else INDEX_RETRY_DELAYS
+    for attempt in range(len(delays) + 1):
+        try:
+            return _get(client, url, headers, progress)
+        except _FetchError as e:
+            if attempt == len(delays):
+                tries = f" (gave up after {attempt + 1} attempts)" if delays else ""
+                msg = f"{e}{tries}"
+                raise _FetchError(msg, e.status) from e
+            delay = delays[attempt]
+            if notice:
+                notice(
+                    f"Package index download failed: {e}; retrying in {delay:g}s "
+                    f"(attempt {attempt + 2} of {len(delays) + 1})"
+                )
+            time.sleep(delay)
+    raise AssertionError  # unreachable
 
 
 def load_remote(
@@ -1382,6 +1509,7 @@ def load_remote(
     max_age: float = CACHE_MAX_AGE,
     progress: Callable[[int, int], None] | None = None,
     verify: reposig.Mode | None = None,
+    notice: Callable[[str], None] | None = None,
 ) -> Tlpdb:
     """Load ``<repository>/tlpkg/texlive.tlpdb.xz`` through the cache.
 
@@ -1396,6 +1524,10 @@ def load_remote(
     A downloaded index is verified (see :func:`texi.reposig.check`) before it
     replaces the cache. ``verify`` defaults to ``[project] verify_repo`` of the
     texproject.toml in the current directory, else ``auto``.
+
+    A failed download is retried after :data:`INDEX_RETRY_DELAYS`; ``notice``
+    gets a message before each retry. When the cache is used because every
+    attempt failed, :attr:`Tlpdb.offline_reason` says why.
 
     Raises
     ------
@@ -1480,7 +1612,7 @@ def load_remote(
         meta = {}
 
     url = f"{repo}/tlpkg/texlive.tlpdb.xz"
-    headers = {"User-Agent": USER_AGENT}
+    headers: dict[str, str] = {}
     if have_cache and trusted():
         if meta.get("etag"):
             headers["If-None-Match"] = meta["etag"]
@@ -1493,120 +1625,109 @@ def load_remote(
         return open_cached(from_cache=True, **kw) if usable else None
 
     def fetch_file(target: str) -> bytes:
-        request = Request(target, headers={"User-Agent": USER_AGENT})
-        with urlopen(request, timeout=TIMEOUT) as resp:
-            return resp.read()
+        try:
+            return _get(client, target).body
+        except _FetchError as e:
+            if e.status == 404:
+                raise FileNotFoundError(str(e)) from e
+            raise OSError(str(e)) from e
 
-    try:
-        with urlopen(Request(url, headers=headers), timeout=TIMEOUT) as resp:
-            body = _read_body(resp, progress)
-            final = resp.geturl() if hasattr(resp, "geturl") else url
-            etag = resp.headers.get("ETag")
-            last_mod = resp.headers.get("Last-Modified")
-    except urllib.error.HTTPError as e:
-        e.close()  # an HTTPError is also the (unread) response
-        if e.code == 304 and have_cache:
-            meta["fetched"] = now
-            _write_meta(meta_path, meta)
-            db = from_stale()
-            if db:
-                return db
-        else:
+    with _client() as client:
+        try:
+            resp = _get_retrying(client, url, headers, progress, notice)
+        except _NotModified:
+            if have_cache:
+                meta["fetched"] = now
+                _write_meta(meta_path, meta)
+                db = from_stale()
+                if db:
+                    return db
+            msg = f"cannot download {url}: HTTP 304 without a cached copy"
+            raise TlpdbError(msg) from None
+        except _FetchError as e:
             db = from_stale(offline=True)
             if db:
+                db.offline_reason = str(e)
                 return db
-        msg = f"cannot download {url}: HTTP {e.code} {e.reason}"
-        raise TlpdbError(msg) from e
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
-        db = from_stale(offline=True)
-        if db:
-            return db
-        reason = getattr(e, "reason", e)
-        msg = (
-            f"cannot download {url}: {reason}. You seem to be offline and there is "
-            "no cached copy; use --local PATH or try again with a connection."
-        )
-        raise TlpdbError(msg) from e
-
-    text, comp = _decode(body)  # validate before replacing the cache
-    previous: bytes | None = None
-    old_revisions: dict[str, int] | None = None
-    try:
-        previous = xz.read_bytes() if xz.is_file() else None
-        # open_cached rebuilds an index of an older SCHEMA_VERSION first.
-        if have_cache and (old := open_cached(from_cache=True)) is not None:
-            try:
-                old_revisions = old.revisions()
-            finally:
-                old.close()
-    except OSError, sqlite3.Error, TlpdbError:
-        pass
-    # The redirector may hand us a mirror that is behind the copy we already have.
-    # Ask again (another mirror answers); if all are older keep the cached index.
-    old_top = max(old_revisions.values(), default=0) if old_revisions else 0
-    for _ in range(STALE_RETRIES):
-        if _newest_revision(text) >= old_top:
-            break
-        try:
-            with urlopen(
-                Request(url, headers={"User-Agent": USER_AGENT}), timeout=TIMEOUT
-            ) as r2:
-                body2 = _read_body(r2, progress)
-                final2 = r2.geturl() if hasattr(r2, "geturl") else url
-                etag, last_mod = r2.headers.get("ETag"), r2.headers.get("Last-Modified")
-            text2, comp2 = _decode(body2)
-        except urllib.error.URLError, OSError, TimeoutError, TlpdbError:
-            break
-        body, text, comp, final = body2, text2, comp2, final2
-    if old_top and _newest_revision(text) < old_top:
-        kept = open_cached(from_cache=True)
-        if kept is not None:
-            kept.stale_mirror = True
-            return kept
-    # Mirrors sync at different times and the redirector picks one per request:
-    # check against the mirror that served the index, and on failure try again.
-    attempts = 0
-    while True:
-        try:
-            status = reposig.check(
-                lzma.decompress(body) if body.startswith(_XZ_MAGIC) else body,
-                final.removesuffix("/tlpkg/texlive.tlpdb.xz")
-                if final.endswith("/tlpkg/texlive.tlpdb.xz")
-                else repo,
-                mode=mode,
-                official=official,
-                gpgv=gpgv,
-                fetch=fetch_file,
-            )
-            break
-        except reposig.SignatureError as e:
-            failure = e
-        attempts += 1
-        if attempts <= STALE_RETRIES and not (mode == "require" and gpgv is None):
-            try:
-                with urlopen(
-                    Request(url, headers={"User-Agent": USER_AGENT}), timeout=TIMEOUT
-                ) as r3:
-                    body3 = _read_body(r3, progress)
-                    final3 = r3.geturl() if hasattr(r3, "geturl") else url
-                    etag3 = r3.headers.get("ETag")
-                    last_mod3 = r3.headers.get("Last-Modified")
-                text3, comp3 = _decode(body3)
-            except urllib.error.URLError, OSError, TimeoutError, TlpdbError:
-                pass
+            if e.status is not None:
+                msg = f"cannot download {url}: {e}"
             else:
-                if _newest_revision(text3) >= old_top:
-                    body, text, comp, final = body3, text3, comp3, final3
-                    etag, last_mod = etag3, last_mod3
-            continue
-        kept = from_stale()
-        if kept is not None:
-            kept.signature_warning = (
-                f"rejected the new package index: {failure}; using the cached one"
-            )
-            return kept
-        msg = f"cannot verify {url}: {failure}"
-        raise TlpdbVerifyError(msg) from failure
+                msg = (
+                    f"cannot download {url}: {e}. You seem to be offline and there is "
+                    "no cached copy; use --local PATH or try again with a connection."
+                )
+            raise TlpdbError(msg) from e
+        body, final, etag, last_mod = resp.body, resp.url, resp.etag, resp.last_modified
+
+        text, comp = _decode(body)  # validate before replacing the cache
+        previous: bytes | None = None
+        old_revisions: dict[str, int] | None = None
+        try:
+            previous = xz.read_bytes() if xz.is_file() else None
+            # open_cached rebuilds an index of an older SCHEMA_VERSION first.
+            if have_cache and (old := open_cached(from_cache=True)) is not None:
+                try:
+                    old_revisions = old.revisions()
+                finally:
+                    old.close()
+        except OSError, sqlite3.Error, TlpdbError:
+            pass
+        # The redirector may hand us a mirror that is behind the copy we already have.
+        # Ask again (another mirror answers); if all are older keep the cached index.
+        old_top = max(old_revisions.values(), default=0) if old_revisions else 0
+        for _ in range(STALE_RETRIES):
+            if _newest_revision(text) >= old_top:
+                break
+            try:
+                r2 = _get(client, url, progress=progress)
+                text2, comp2 = _decode(r2.body)
+            except _FetchError, _NotModified, TlpdbError:
+                break
+            body, text, comp, final = r2.body, text2, comp2, r2.url
+            etag, last_mod = r2.etag, r2.last_modified
+        if old_top and _newest_revision(text) < old_top:
+            kept = open_cached(from_cache=True)
+            if kept is not None:
+                kept.stale_mirror = True
+                return kept
+        # Mirrors sync at different times and the redirector picks one per request:
+        # check against the mirror that served the index, and on failure try again.
+        attempts = 0
+        while True:
+            try:
+                status = reposig.check(
+                    lzma.decompress(body) if body.startswith(_XZ_MAGIC) else body,
+                    final.removesuffix("/tlpkg/texlive.tlpdb.xz")
+                    if final.endswith("/tlpkg/texlive.tlpdb.xz")
+                    else repo,
+                    mode=mode,
+                    official=official,
+                    gpgv=gpgv,
+                    fetch=fetch_file,
+                )
+                break
+            except reposig.SignatureError as e:
+                failure = e
+            attempts += 1
+            if attempts <= STALE_RETRIES and not (mode == "require" and gpgv is None):
+                try:
+                    r3 = _get(client, url, progress=progress)
+                    text3, comp3 = _decode(r3.body)
+                except _FetchError, _NotModified, TlpdbError:
+                    pass
+                else:
+                    if _newest_revision(text3) >= old_top:
+                        body, text, comp, final = r3.body, text3, comp3, r3.url
+                        etag, last_mod = r3.etag, r3.last_modified
+                continue
+            kept = from_stale()
+            if kept is not None:
+                kept.signature_warning = (
+                    f"rejected the new package index: {failure}; using the cached one"
+                )
+                return kept
+            msg = f"cannot verify {url}: {failure}"
+            raise TlpdbVerifyError(msg) from failure
     cdir.mkdir(parents=True, exist_ok=True)
     _unlink(meta_path)  # the old status must never describe the new files
     tmp = xz.with_suffix(".xz.tmp")
@@ -1635,6 +1756,7 @@ def load(
     local: Path | str | None = None,
     refresh: bool = False,
     progress: Callable[[int, int], None] | None = None,
+    notice: Callable[[str], None] | None = None,
 ) -> Tlpdb:
     """Load a database from a repository URL or a local file.
 
@@ -1649,6 +1771,8 @@ def load(
         Ignore the cache age for remote repositories.
     progress
         Called with ``(bytes_done, bytes_total)`` while a remote index downloads.
+    notice
+        Called with a message before each retry of a failed remote download.
     """
     if local is not None:
         return load_local(local)
@@ -1657,4 +1781,4 @@ def load(
     s = str(source)
     if not re.match(r"^(https?|file)://", s) and s.lower() not in {"ctan", "tlnet"}:
         return load_local(s)
-    return load_remote(s, refresh=refresh, progress=progress)
+    return load_remote(s, refresh=refresh, progress=progress, notice=notice)

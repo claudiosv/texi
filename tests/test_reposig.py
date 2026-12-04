@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import fakehttp
+
 from texi import reposig
 from texi import tlpdb as tl
 
@@ -56,7 +58,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)
     served = Repo()
-    monkeypatch.setattr(tl, "urlopen", served)
+    fakehttp.serve(monkeypatch, served)
     return served
 
 
