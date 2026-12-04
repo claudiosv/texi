@@ -1,6 +1,6 @@
 [project]
 name = "texi-cli"
-version = "1.2.0"
+version = "1.2.1"
 description = "An isolated workspace manager for LaTeX projects."
 readme = "README.md"
 license = "MIT"

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1 — 2026-12-04
+
+### Changed
+
+- **`texi doctor` checks everything texi runs.** It runs `kpsewhich`, the engine, `updmap`, `fmtutil`, `latexmk` and biber, and shows one line per tool. In a standalone `.texenv/` it also checks that each tool comes from the tree, and names the package to install when one is missing (for example, `updmap-sys` comes from `texlive-scripts`). It no longer stops at the first missing tool.
+- **`texi doctor` compiles a test document.** This finds a missing or outdated format, and the "Mismatched LaTeX support files" error that appears when `expl3` and the format come from different LaTeX releases. `texi formats` fixes both.
+- **`texi doctor` exits with code 1 when something is broken**, so you can use it in scripts and CI. Paths inside your project are shown relative, such as `.texenv/bin/...`.
+
+### Fixed
+
+- `texi formats`, `texi updmap` and `texi luaotfload` print an error instead of a traceback when the tool is not installed.
+
 ## 1.2.0 — 2026-12-04
 
 ### New
