@@ -3779,6 +3779,34 @@ def doctor(engine: str = "pdflatex") -> None:
             "[yellow]Multiple formats found; a stale user format may shadow the "
             "system one. Run `texi formats --user`.[/yellow]"
         )
+    _doctor_biber()
+
+
+def _doctor_biber() -> None:
+    """Report biber and biblatex; warn when biber is missing or does not run."""
+    with console.status("Running biber --version…"):
+        check = tools.check_biber()
+    _note(
+        title="biber",
+        content=[
+            escape(f"which biber: {check.path or 'not found'}"),
+            escape(f"biber version: {check.version or '-'}"),
+            escape(f"biblatex version: {check.biblatex or 'not installed'}"),
+        ],
+    )
+    if check.problem is None:
+        return
+    if check.path is None:
+        if check.biblatex is not None:
+            console.print(
+                "[yellow]biber not found; documents that use biblatex with its "
+                "default backend cannot build. Run `texi add biber`.[/yellow]"
+            )
+        return
+    console.print(
+        f"[yellow]{escape(check.problem)}; documents that use biblatex with "
+        "biber will not build.[/yellow]"
+    )
 
 
 @app.command(

@@ -4,7 +4,7 @@ Commands that act on the TeX Live install itself.
 
 ## `texi doctor`
 
-Check your TeX install and warn about stale user-level formats.
+Check your TeX install and warn about stale user-level formats. It also runs `biber --version` and shows the biber and biblatex versions side by side, and warns when biblatex is installed without biber or when biber does not run.
 
 | option | description |
 |---|---|

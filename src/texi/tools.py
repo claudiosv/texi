@@ -1,5 +1,10 @@
 """Thin `sh` wrappers around the TeX Live maintenance tools."""
 
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
 import sh
 
 _ENGINE_FMT = {
@@ -73,3 +78,64 @@ def diagnose(engine: str = "pdflatex") -> dict[str, list[str] | str]:
         "version": engine_version(engine),
         "formats": format_paths(engine),
     }
+
+
+#: Seconds to wait for ``biber --version``: the first run of the packed binary
+#: unpacks itself into a cache, which can take a while.
+BIBER_TIMEOUT = 120
+
+_ABX_VERSION = re.compile(r"\\def\\abx@version\{([^}]*)\}")
+
+
+@dataclass(frozen=True)
+class BiberCheck:
+    """What `texi doctor` found out about biber and biblatex."""
+
+    #: Path of the biber on PATH, None if there is none.
+    path: str | None
+    #: First line of ``biber --version``, None if it did not run.
+    version: str | None
+    #: biblatex version from biblatex.sty, None if biblatex is not installed.
+    biblatex: str | None
+    #: Why biber cannot be used, None if it ran.
+    problem: str | None
+
+
+def biblatex_version() -> str | None:
+    """The version biblatex.sty declares (``\\abx@version``), None if it is not installed."""
+    paths = kpsewhich("biblatex.sty")
+    if not paths:
+        return None
+    try:
+        text = Path(paths[0]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _ABX_VERSION.search(text)
+    return m.group(1) if m else None
+
+
+def check_biber() -> BiberCheck:
+    """Find biber, run ``biber --version`` and read the biblatex version.
+
+    biber refuses a biblatex whose control file version it does not support;
+    the two versions are reported side by side so a mismatch is easy to spot.
+    """
+    biblatex = biblatex_version()
+    path = shutil.which("biber")
+    if path is None:
+        return BiberCheck(None, None, biblatex, "biber not found")
+    try:
+        out = str(_cmd(path)("--version", _timeout=BIBER_TIMEOUT, _err_to_out=True))
+    except sh.ErrorReturnCode as e:
+        output = (e.stdout or b"").decode(errors="replace").strip()
+        first = output.splitlines()[0] if output else "no output"
+        problem = f"biber does not run (exit {e.exit_code}): {first}"
+        return BiberCheck(path, None, biblatex, problem)
+    except sh.TimeoutException:
+        problem = f"biber --version did not finish within {BIBER_TIMEOUT}s"
+        return BiberCheck(path, None, biblatex, problem)
+    except OSError as e:
+        return BiberCheck(path, None, biblatex, f"biber does not run: {e}")
+    lines = out.strip().splitlines()
+    version = lines[0].removeprefix("biber version:").strip() if lines else ""
+    return BiberCheck(path, version, biblatex, None)
