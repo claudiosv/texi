@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from texi import tlpdb as tl
 from texi import texscan
+from texi import tlpdb as tl
 from texi.cli import babel_options, language_packages
 
 TLPDB = """\

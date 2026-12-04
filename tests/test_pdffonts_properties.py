@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pymupdf
 import pytest
-from fontTools.pens.basePen import PenError
 from fontTools.ttLib import TTFont
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
@@ -167,7 +166,9 @@ def test_outline_conversion_keeps_the_page_rendering(names: list[str]) -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "src.pdf"
-        make_pdf(Path(tmp) / "t.pdf", dict(zip(names, [VECTOR_A, VECTOR_B])))
+        make_pdf(
+            Path(tmp) / "t.pdf", dict(zip(names, [VECTOR_A, VECTOR_B], strict=False))
+        )
         with pymupdf.open(Path(tmp) / "t.pdf") as doc:
             (font,) = pdffonts.find_type3(Path(tmp) / "t.pdf")
             doc.xref_set_key(

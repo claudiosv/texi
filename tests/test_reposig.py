@@ -6,9 +6,8 @@ import lzma
 import urllib.error
 from pathlib import Path
 
-import pytest
-
 import fakehttp
+import pytest
 
 from texi import reposig
 from texi import tlpdb as tl

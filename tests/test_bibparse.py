@@ -19,7 +19,7 @@ def test_entries_and_fields():
     book = bf.entries[0]
     assert book.type == "book"
     assert book.line == 5
-    assert book.fields["author"] == 'me #  and You'
+    assert book.fields["author"] == "me #  and You"
     assert book.fields["title"] == "A {B} c"
     assert book.fields["year"] == "2020"
     assert bf.entries[1].fields == {"journal": "J"}

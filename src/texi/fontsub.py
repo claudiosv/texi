@@ -1,10 +1,10 @@
 """Conservative replacement of Type 3 fonts with installed or supplied outlines."""
 
-import io
 import hashlib
 import importlib.util
-import os
+import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -210,13 +210,13 @@ def _replacement_ttf(
         raise ValueError("Only positive, uniform FontMatrix scaling is supported.")
     if "fvar" in replacement:
         raise ValueError("Supply a static font instance instead of a variable font.")
-    flags = getattr(replacement["OS/2"], "fsType") if "OS/2" in replacement else 0
+    flags = getattr(replacement["OS/2"], "fsType") if "OS/2" in replacement else 0  # noqa: B009 (set at runtime; for ty)
     if flags & (0x0002 | 0x0100 | 0x0200):
         raise ValueError("The font embedding flags prohibit this outline subset.")
     widths, encoding = _encoding_widths(doc, old)
     source = replacement.getGlyphSet()
     cmap = replacement.getBestCmap() or {}
-    scale = pdffonts.UPEM / getattr(replacement["head"], "unitsPerEm")
+    scale = pdffonts.UPEM / getattr(replacement["head"], "unitsPerEm")  # noqa: B009
     glyphs = {".notdef": TTGlyphPen(None).glyph()}
     metrics = {".notdef": (0, 0)}
     unicode_map = {}

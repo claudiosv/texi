@@ -251,11 +251,11 @@ def load_project_config(config_path: Path) -> TexProjectConfig:
         return TexProjectConfig(**raw_data)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         console.print(f"[red]TOML Parsing Error:[/red] {escape(str(e))}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from e
     except ValidationError as e:
         console.print("[red]Configuration Validation Error:[/red]")
         console.print(e)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from e
 
 
 def format_perl_value(key: str, value: str | int | bool | list[str]) -> str:
@@ -2002,10 +2002,11 @@ def _print_diagnostics(
     boxes = [d for d in diags if d.kind == "box"]
     for d, n in errors:
         loc = _location(d, config)
+        times = f" [dim](x{n})[/dim]" if n > 1 else ""
         console.print(
-            f"[red]✖[/red] [bold]{_linked(loc, _file_link(d, config))}[/bold]  {escape(d.message)}"
+            f"[red]✖[/red] [bold]{_linked(loc, _file_link(d, config))}[/bold]  {escape(d.message)}{times}"
             if loc
-            else f"[red]✖[/red] {escape(d.message)}"
+            else f"[red]✖[/red] {escape(d.message)}{times}"
         )
         if d.hint:
             console.print(f"    [cyan]→ {escape(d.hint)}[/cyan]")

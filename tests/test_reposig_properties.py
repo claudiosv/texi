@@ -7,11 +7,10 @@ import tempfile
 import urllib.error
 from pathlib import Path
 
+import fakehttp
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-
-import fakehttp
 
 from texi import reposig
 from texi import tlpdb as tl
@@ -240,7 +239,9 @@ def test_gpgv_search_path_is_absolute_and_outside_texenv(
         mp.setenv("PATH", ":".join(dirs))
         mp.setattr(reposig.shutil, "which", which)
         _find_gpgv()
-    wanted = [d for (a, p), d in zip(entries, dirs) if a and ".texenv" not in p]
+    wanted = [
+        d for (a, p), d in zip(entries, dirs, strict=False) if a and ".texenv" not in p
+    ]
     assert set(searched) == {":".join(wanted)}
 
 

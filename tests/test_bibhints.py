@@ -45,7 +45,9 @@ def test_duplicate_lists_locations() -> None:
 
 
 def test_undefined_string() -> None:
-    (d,) = parse_blg('Warning--string name "foo" is undefined\n--line 3 of file r.bib\n')
+    (d,) = parse_blg(
+        'Warning--string name "foo" is undefined\n--line 3 of file r.bib\n'
+    )
     assert "bare word" in explain(d, {})
 
 
@@ -66,7 +68,9 @@ def test_datamodel_typo_and_missing() -> None:
 
 
 def test_missing_source_similar_file() -> None:
-    (d,) = parse_blg("[1] U.pm:1> ERROR - Data source 'ref.bib' not found in section 0\n")
+    (d,) = parse_blg(
+        "[1] U.pm:1> ERROR - Data source 'ref.bib' not found in section 0\n"
+    )
     assert "refs.bib" in explain(d, _bibs())
 
 
@@ -79,5 +83,9 @@ def test_bibtex_syntax_quotes_line() -> None:
 def test_fixture_logs_all_error_codes_have_hints() -> None:
     for name in ("bibtex_errors", "bibtex_nostyle", "biber_errors", "biber_nocontrol"):
         for d in parse_blg((FIX / f"{name}.blg").read_text()):
-            if d.kind == "error" and d.code not in {"biber-syntax", "bibtex-error", "biber-error"}:
+            if d.kind == "error" and d.code not in {
+                "biber-syntax",
+                "bibtex-error",
+                "biber-error",
+            }:
                 assert explain(d, {}), (name, d.code, d.message)

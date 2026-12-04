@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from test_fontsub import add_empty_font, make_font
+from test_pdffonts import BITMAP, VECTOR_A, VECTOR_B, make_pdf
 from typer.testing import CliRunner
 
 from texi import cli, pdffonts
 from texi.config import TexProjectConfig
-from test_fontsub import add_empty_font, make_font
-from test_pdffonts import BITMAP, VECTOR_A, VECTOR_B, make_pdf
 
 
 def project(tmp_path: Path, inputs: list[Path]) -> Path:

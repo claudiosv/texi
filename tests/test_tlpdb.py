@@ -9,10 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Never, Self
 
+import fakehttp
 import pytest
 from typer.testing import CliRunner
-
-import fakehttp
 
 from texi import tlpdb as tl
 from texi.cli import app

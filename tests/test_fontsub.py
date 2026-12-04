@@ -8,11 +8,11 @@ import pymupdf
 import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from test_pdffonts import VECTOR_A, VECTOR_B, make_pdf
 from typer.testing import CliRunner
 
 from texi import fontsub, pdffonts
 from texi.cli import app
-from test_pdffonts import VECTOR_A, VECTOR_B, make_pdf
 
 
 def make_font(

@@ -52,8 +52,8 @@ Never calls ``tlmgr``. The ``updmap`` and ``fmtutil`` programs are still used.
 
 from __future__ import annotations
 
-import os
 import json
+import os
 import re
 import shlex
 import shutil
