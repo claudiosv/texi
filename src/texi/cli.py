@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 import inflect
-import sh
 import typer
 from pydantic import ValidationError
 from rich.filesize import decimal
@@ -3973,7 +3972,7 @@ def formats(
                 tools.fmtutil_user(flag) if user else tools.fmtutil_sys(flag, sudo=sudo)
             )
         )
-    except sh.ErrorReturnCode as e:
+    except tools.ToolError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         raise typer.Exit(1) from e
 
@@ -3999,7 +3998,7 @@ def updmap(
         console.print(
             escape(tools.updmap_user() if user else tools.updmap_sys(sudo=sudo))
         )
-    except sh.ErrorReturnCode as e:
+    except tools.ToolError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         raise typer.Exit(1) from e
 
@@ -4046,7 +4045,7 @@ def luaotfload(
                 else tools.luaotfload_update()
             )
         )
-    except (sh.ErrorReturnCode, sh.CommandNotFound) as e:
+    except tools.ToolError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         raise typer.Exit(1) from e
 

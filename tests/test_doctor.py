@@ -181,3 +181,45 @@ def test_doctor_shows_project_paths_relative(tmp_path, monkeypatch, biblatex) ->
     assert "✔ kpsewhich: bin/kpsewhich (kpathsea version 6.4.2)" in out
     assert "which biber: bin/biber" in out
     assert str(tmp_path) not in out
+
+
+# --- maintenance wrappers ----------------------------------------------------------
+
+
+def test_missing_maintenance_tool_is_a_tool_error(tmp_path, monkeypatch) -> None:
+    _bin(tmp_path, monkeypatch)
+    with pytest.raises(tools.ToolError, match="^updmap-user: command not found$"):
+        tools.updmap_user()
+
+
+def test_failed_maintenance_tool_shows_command_and_output(
+    tmp_path, monkeypatch
+) -> None:
+    _bin(
+        tmp_path,
+        monkeypatch,
+        **{"fmtutil-user": "echo 'fmtutil: no fmtutil.cnf' >&2; exit 2"},
+    )
+    with pytest.raises(tools.ToolError) as e:
+        tools.fmtutil_user()
+    assert (
+        str(e.value) == "fmtutil-user --all failed (exit 2):\nfmtutil: no fmtutil.cnf"
+    )
+
+
+def test_kpsewhich_not_found_is_an_empty_list(tmp_path, monkeypatch) -> None:
+    _bin(tmp_path, monkeypatch, kpsewhich="exit 1")
+    assert tools.kpsewhich("nothing.sty") == []
+
+
+def test_formats_command_reports_a_missing_tool(tmp_path, monkeypatch) -> None:
+    _bin(tmp_path, monkeypatch)
+    r, out = _doctor_cmd(tmp_path, monkeypatch, "formats", "--user")
+    assert r.exit_code == 1
+    assert "fmtutil-user: command not found" in out
+
+
+def _doctor_cmd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
+    monkeypatch.chdir(tmp_path)
+    r = CliRunner().invoke(cli.app, list(args))
+    return r, " ".join(r.output.split())

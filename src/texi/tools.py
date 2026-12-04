@@ -1,4 +1,4 @@
-"""Thin `sh` wrappers around the TeX Live maintenance tools."""
+"""Wrappers around the TeX Live maintenance tools, and the checks of `texi doctor`."""
 
 import re
 import shutil
@@ -7,36 +7,63 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import sh
-
 _ENGINE_FMT = {
     "pdflatex": ("pdftex", "pdflatex.fmt"),
     "lualatex": ("luahbtex", "lualatex.fmt"),
     "xelatex": ("xetex", "xelatex.fmt"),
 }
 
+#: Lines of a failed command's output kept in :class:`ToolError`.
+_ERROR_TAIL = 20
 
-def _cmd(name: str) -> sh.Command:
-    return sh.Command(name)
+
+class ToolError(Exception):
+    """A TeX tool is missing or failed; the message names the command and shows its output."""
 
 
-def which(name: str) -> str:
-    return str(sh.which(name)).strip()
+def _call(cmd: list[str], *, ok: tuple[int, ...] = (0,)) -> str:
+    """Run ``cmd`` and return its stdout.
+
+    The terminal is not handed to it, except that ``sudo`` still asks for a
+    password on the terminal itself.
+
+    Raises
+    ------
+    ToolError
+        The program does not exist, or exited with a code not in ``ok``.
+    """
+    try:
+        r = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError as e:
+        msg = f"{cmd[0]}: command not found"
+        raise ToolError(msg) from e
+    except OSError as e:
+        msg = f"{cmd[0]}: {e}"
+        raise ToolError(msg) from e
+    if r.returncode not in ok:
+        output = (r.stderr.strip() or r.stdout.strip()).splitlines()[-_ERROR_TAIL:]
+        msg = f"{' '.join(cmd)} failed (exit {r.returncode})"
+        if output:
+            msg += ":\n" + "\n".join(output)
+        raise ToolError(msg)
+    return r.stdout
 
 
 def kpsewhich(*args: str) -> list[str]:
     """Run kpsewhich; returns one path per output line."""
     # exit 1 just means "not found"
-    return str(_cmd("kpsewhich")(*args, _ok_code=[0, 1])).splitlines()
-
-
-def engine_version(engine: str = "pdflatex") -> str:
-    return str(_cmd(engine)("--version")).splitlines()[0]
+    return _call(["kpsewhich", *args], ok=(0, 1)).splitlines()
 
 
 def _run_sys(name: str, args: tuple[str, ...], sudo: bool) -> str:
-    cmd = _cmd(name)
-    return str(sh.sudo(cmd, *args) if sudo else cmd(*args))
+    return _call(["sudo", name, *args] if sudo else [name, *args])
 
 
 def fmtutil_sys(*args: str, sudo: bool = True) -> str:
@@ -46,7 +73,7 @@ def fmtutil_sys(*args: str, sudo: bool = True) -> str:
 
 def fmtutil_user(*args: str) -> str:
     """Rebuild user-level formats (`--all` by default)."""
-    return str(_cmd("fmtutil-user")(*(args or ("--all",))))
+    return _call(["fmtutil-user", *(args or ("--all",))])
 
 
 def updmap_sys(*args: str, sudo: bool = True) -> str:
@@ -56,12 +83,12 @@ def updmap_sys(*args: str, sudo: bool = True) -> str:
 
 def updmap_user(*args: str) -> str:
     """Regenerate user-level font maps."""
-    return str(_cmd("updmap-user")(*args))
+    return _call(["updmap-user", *args])
 
 
 def luaotfload_update(*args: str) -> str:
     """Rebuild the LuaTeX font name database (`--update` by default)."""
-    return str(_cmd("luaotfload-tool")(*(args or ("--update",))))
+    return _call(["luaotfload-tool", *(args or ("--update",))])
 
 
 def format_paths(engine: str = "pdflatex") -> list[str]:
@@ -180,7 +207,7 @@ def biblatex_version() -> str | None:
     """The version biblatex.sty declares (``\\abx@version``), None if it is not installed."""
     try:
         paths = kpsewhich("biblatex.sty")
-    except sh.ErrorReturnCode, sh.CommandNotFound, OSError:
+    except ToolError:
         return None
     if not paths:
         return None
@@ -260,7 +287,7 @@ def check_format(engine: str = "pdflatex") -> FormatCheck:
     try:
         formats = format_paths(engine)
         expl3 = next(iter(kpsewhich("expl3.sty")), None)
-    except sh.ErrorReturnCode, sh.CommandNotFound, OSError:
+    except ToolError:
         formats, expl3 = [], None
     exe = shutil.which(engine)
     if exe is None:
