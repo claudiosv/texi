@@ -70,6 +70,8 @@ Unfinished work is saved atomically in `.texenv/tlpkg/texi-pending-actions.json`
 
 texi resolves the `depend` closure itself, like TeX Live's `expand_dependencies`, against one repository's package index. `name.ARCH` dependencies become `name.<arch>` for the tree's architecture (a standalone `.texenv/`'s `bin/<arch>`, otherwise the architecture derived from the platform, for example `universal-darwin` or `x86_64-linux`); binary packages for other architectures and infrastructure packages are skipped. Collections and schemes are followed but not installed; a collection or scheme you list yourself is expanded, its member packages are installed, and the collection is recorded in `.texenv/` without files so `tlmgr` sees it as installed. A dependency the index does not know is reported in yellow with the packages that need it and does not stop the sync. With `--debug`, texi also prints the install order and why each transitive package was pulled in.
 
+On a Mac, texi keeps only this machine's architecture of biber's universal binary (`bin/universal-darwin/biber`), as `lipo -thin` would. The universal biber picks its arm64 half by running `lipo -extract_family`, which newer Xcode versions no longer support, so it fails before it starts. A biber installed by an earlier texi is thinned on the next `texi sync`.
+
 ## `texi scan`
 
 List the packages your source files use and their TeX Live packages, and flag any missing from `texproject.toml`.

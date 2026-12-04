@@ -830,3 +830,76 @@ def test_prune_keeps_used_and_removes_old_and_unused(
         "bar-6-bbbbbbb",
         "fresh",
     ]
+
+
+# --- universal macOS binaries ------------------------------------------------
+
+
+def _fat(slices: dict[int, bytes], magic: int = 0xCAFEBABE) -> bytes:
+    """A universal Mach-O file with one slice per cputype."""
+    import struct
+
+    entry = ">iiIII" if magic == 0xCAFEBABE else ">iiQQII"
+    offset = 4096
+    header = struct.pack(">II", magic, len(slices))
+    body = b""
+    for cpu, data in slices.items():
+        fields = (cpu, 0, offset + len(body), len(data), 12)
+        header += struct.pack(entry, *fields, *(() if entry == ">iiIII" else (0,)))
+        body += data
+    return header.ljust(offset, b"\0") + body
+
+
+ARM, X86 = 0x0100000C, 0x01000007
+
+
+@pytest.mark.parametrize("magic", [0xCAFEBABE, 0xCAFEBABF])
+def test_thin_universal_keeps_the_machine_slice(tmp_path: Path, magic: int) -> None:
+    exe = tmp_path / "biber"
+    exe.write_bytes(_fat({X86: b"x86 code", ARM: b"arm code"}, magic))
+    exe.chmod(0o755)
+    assert archive.thin_universal(exe, "arm64")
+    assert exe.read_bytes() == b"arm code"
+    assert os.access(exe, os.X_OK)
+    assert not archive.thin_universal(exe, "arm64")  # already thin
+    assert not list(tmp_path.glob(".biber.*"))  # no temporary file left
+
+
+def test_thin_universal_leaves_other_files_alone(tmp_path: Path) -> None:
+    import struct
+
+    java = tmp_path / "A.class"
+    java.write_bytes(struct.pack(">II", 0xCAFEBABE, 52) + b"\0" * 64)
+    other = tmp_path / "x86-only"
+    other.write_bytes(_fat({X86: b"x86 code"}))
+    script = tmp_path / "script"
+    script.write_text("#!/bin/sh\n")
+    for f in (java, other, script):
+        before = f.read_bytes()
+        assert not archive.thin_universal(f, "arm64")
+        assert f.read_bytes() == before
+
+
+def test_thin_does_not_touch_the_store_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tlpdb.parse_tlpdb(
+        "name biber.universal-darwin\ncategory TLCore\nrevision 1\n"
+        "binfiles arch=universal-darwin size=1\n bin/universal-darwin/biber\n"
+    )
+    pkg = db.get("biber.universal-darwin")
+    assert pkg is not None
+    env = tmp_path / "env"
+    store_copy = tmp_path / "store-biber"
+    store_copy.write_bytes(_fat({X86: b"x86", ARM: b"arm"}))
+    exe = env / "bin/universal-darwin/biber"
+    archive.clone_file(store_copy, exe)
+    tree = archive.Tree(env, standalone=True, arch="universal-darwin")
+    monkeypatch.setattr(archive.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(archive.sys, "platform", "darwin")
+    assert tree.thin(pkg) == [exe]
+    assert exe.read_bytes() == b"arm"
+    assert store_copy.read_bytes() == _fat({X86: b"x86", ARM: b"arm"})
+    assert tree.thin(pkg) == []
+    other = archive.Tree(env, standalone=True, arch="x86_64-linux")
+    assert other.thin(pkg) == []

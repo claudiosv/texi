@@ -33,8 +33,10 @@ import errno
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -470,6 +472,90 @@ def clone_file(
     return False
 
 
+# --- universal macOS binaries -----------------------------------------------
+
+#: Packages whose ``universal-darwin`` binaries are reduced to the machine's
+#: architecture. biber's universal launcher runs ``/usr/bin/lipo
+#: -extract_family`` to pick its arm64 half, an option newer Xcode ``lipo``
+#: no longer has; a thin binary runs directly and needs no Xcode tools at all.
+THIN_PACKAGES = frozenset({"biber.universal-darwin"})
+
+_FAT_MAGIC = 0xCAFEBABE
+_FAT_MAGIC_64 = 0xCAFEBABF
+#: Mach-O ``cputype`` by ``platform.machine()``.
+_CPU_TYPES = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+#: More slices than this means the 0xCAFEBABE is a Java class file, not Mach-O.
+_MAX_SLICES = 16
+
+
+def _fat_slice(path: Path, cputype: int) -> tuple[int, int] | None:
+    """``(offset, size)`` of the ``cputype`` slice of a universal Mach-O file.
+
+    None if ``path`` is not a universal binary or has no such slice.
+    """
+    with path.open("rb") as fh:
+        head = fh.read(8)
+        if len(head) < 8:
+            return None
+        magic, count = struct.unpack(">II", head)
+        if magic not in (_FAT_MAGIC, _FAT_MAGIC_64) or not 0 < count <= _MAX_SLICES:
+            return None
+        # fat_arch: cputype, cpusubtype, offset, size, align (+ reserved in fat_arch_64)
+        fmt = ">iiIII" if magic == _FAT_MAGIC else ">iiQQII"
+        size = struct.calcsize(fmt)
+        for _ in range(count):
+            raw = fh.read(size)
+            if len(raw) < size:
+                return None
+            cpu, _sub, offset, length, _align, *_ = struct.unpack(fmt, raw)
+            if cpu == cputype:
+                return offset, length
+    return None
+
+
+def thin_universal(path: Path, machine: str | None = None) -> bool:
+    """Replace a universal Mach-O file by its slice for ``machine``, like ``lipo -thin``.
+
+    ``machine`` defaults to ``platform.machine()``. The slice is copied
+    byte for byte, so its code signature stays valid. The new file replaces
+    ``path`` by a rename: a clone it shared data with is left alone.
+
+    Returns
+    -------
+    bool
+        True if the file was thinned; False if it is not universal, has no
+        slice for ``machine``, or is a symlink.
+    """
+    machine = machine or platform.machine()
+    cputype = _CPU_TYPES.get(machine)
+    if cputype is None or path.is_symlink() or not path.is_file():
+        return False
+    found = _fat_slice(path, cputype)
+    if found is None:
+        return False
+    offset, length = found
+    if offset + length > path.stat().st_size:
+        return False
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with path.open("rb") as src, os.fdopen(fd, "wb") as out:
+            src.seek(offset)
+            left = length
+            while left:
+                chunk = src.read(min(left, _CHUNK))
+                if not chunk:
+                    msg = f"{path} ends inside its {machine} slice"
+                    raise OSError(msg)
+                out.write(chunk)
+                left -= len(chunk)
+        shutil.copymode(path, tmp)
+        Path(tmp).replace(path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
 # --- mapping and bookkeeping -----------------------------------------------
 
 
@@ -709,6 +795,7 @@ class Tree:
                 dst.unlink(missing_ok=True)
                 self._prune(dst.parent)
             raise
+        self.thin(pkg)
         self.batch.note(
             pkg.name,
             "install",
@@ -735,6 +822,33 @@ class Tree:
         self._add[pkg.name] = stanza
         self._drop.discard(pkg.name)
         self._manifest[pkg.name] = {"id": "", "revision": pkg.revision}
+
+    def thin(self, pkg: tlpdb.TlPackage) -> list[Path]:
+        """Reduce the universal binaries of a :data:`THIN_PACKAGES` package to this Mac's.
+
+        Safe to repeat: a thin file is left alone. A file that cannot be
+        thinned stays universal.
+
+        Returns
+        -------
+        list[Path]
+            The files that were thinned now.
+        """
+        if not (
+            pkg.name in THIN_PACKAGES
+            and self.arch == "universal-darwin"
+            and sys.platform == "darwin"
+        ):
+            return []
+        done: list[Path] = []
+        for f in pkg.files.get(f"binfiles:{self.arch}", []):
+            try:
+                path = _checked(self.env_dir, f.path)
+                if thin_universal(path):
+                    done.append(path)
+            except ArchiveError, OSError:
+                continue
+        return done
 
     def _relink(self, target: str) -> str:
         """Symlink target for a tree: ``texmf-dist`` is the tree root in a usertree.
@@ -1202,6 +1316,11 @@ def install_packages(
             f"{name} r{pkg.revision} {'downloaded' if fresh else 'from cache'} "
             f"-> {entry.path}"
         )
+    # Trees installed before texi thinned these still hold the universal file.
+    for name in sorted(set(pl.present) & THIN_PACKAGES):
+        if (pkg := db.get(name)) is not None:
+            for path in tree.thin(pkg):
+                say(f"{name}: reduced {path.name} to this Mac's architecture")
     tree.flush()
     if progress and not result.failed:
         progress("Installing", total, total)
