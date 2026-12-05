@@ -10,9 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from tree_sitter import Node, Parser
 from tree_sitter_language_pack import get_parser
+
+if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
 
 __all__ = ["BibEntry", "BibError", "BibFile", "parse_bib", "parse_bib_file"]
 

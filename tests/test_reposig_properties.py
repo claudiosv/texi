@@ -4,10 +4,9 @@ import hashlib
 import lzma
 import subprocess
 import tempfile
-import urllib.error
 from pathlib import Path
 
-import fakehttp
+import httpx2
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
@@ -144,24 +143,6 @@ def test_check_policy(
             assert check() == ("skipped" if mode == "none" else status)
 
 
-class Resp:
-    def __init__(self, body: bytes, url: str) -> None:
-        self.body, self.url = body, url
-        self.headers: dict[str, str] = {}
-
-    def __enter__(self) -> "Resp":
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        pass
-
-    def read(self) -> bytes:
-        return self.body
-
-    def geturl(self) -> str:
-        return self.url
-
-
 def _index(revision: int) -> bytes:
     return f"name pkg\ncategory Package\nrevision {revision}\n".encode()
 
@@ -181,13 +162,15 @@ def test_cache_never_holds_a_rejected_index(
         for revision, (mode, outcome, refresh) in enumerate(history, start=1):
             text = _index(revision)
 
-            def urlopen(req, timeout, text=text, outcome=outcome):
-                url = req.full_url
-                if url.endswith(".xz"):
-                    return Resp(lzma.compress(text), url)
+            def mirror(
+                request: httpx2.Request, text=text, outcome=outcome
+            ) -> httpx2.Response:
+                if str(request.url).endswith(".xz"):
+                    return httpx2.Response(200, content=lzma.compress(text))
                 if outcome == "unsigned":
-                    raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
-                return Resp(hashlib.sha512(text).hexdigest().encode(), url)
+                    return httpx2.Response(404)
+                digest = hashlib.sha512(text).hexdigest().encode()
+                return httpx2.Response(200, content=digest)
 
             def run(*args: object, outcome=outcome) -> str:
                 if outcome == "bad":
@@ -195,7 +178,8 @@ def test_cache_never_holds_a_rejected_index(
                     raise reposig.SignatureError(msg)
                 return str(outcome)
 
-            fakehttp.serve(mp, urlopen)
+            transport = httpx2.MockTransport(mirror)
+            mp.setattr(tl, "_transport", lambda transport=transport: transport)
             mp.setattr(reposig, "_run_gpgv", run)
             gpgv = None if outcome is None else "gpgv"
             mp.setattr(reposig, "find_gpgv", lambda gpgv=gpgv: gpgv)

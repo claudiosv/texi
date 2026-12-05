@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Self
 from rich.progress import Progress, ProgressColumn, Task, TaskID, TextColumn
 from rich.text import Text
 
-from texi._vendor.pyclack.utils.console import console as default_console
-from texi._vendor.pyclack.utils.styling import S_BAR, UNICODE
+from texi.pyclack.utils.console import console as default_console
+from texi.pyclack.utils.styling import S_BAR, UNICODE
 
 if TYPE_CHECKING:
     from rich.console import Console

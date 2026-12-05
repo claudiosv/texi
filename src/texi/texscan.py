@@ -12,7 +12,12 @@ import re
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from tree_sitter import Node, Parser
 
 _INCLUDE_RE = re.compile(
     r"\\(?P<cmd>usepackage|RequirePackage|documentclass|LoadClass)(?:WithOptions)?"
@@ -79,7 +84,7 @@ def cache_dir() -> Path:
 
 
 @cache
-def _pack() -> Any | None:
+def _pack() -> ModuleType | None:
     """The language pack, set to keep its grammars in :func:`cache_dir`."""
     try:
         import tree_sitter_language_pack as pack
@@ -92,17 +97,21 @@ def _pack() -> Any | None:
 
 
 @cache
-def _parser() -> Any | None:
+def _parser() -> Parser | None:
+    if (pack := _pack()) is None:
+        return None
     try:
-        return _pack().get_parser("latex")
+        return pack.get_parser("latex")
     except Exception:  # not installed, or the grammar download failed
         return None
 
 
 def is_cached() -> bool:
     """True if the grammar is already on disk, so loading it needs no network."""
+    if (pack := _pack()) is None:
+        return False
     try:
-        return "latex" in _pack().downloaded_languages()
+        return "latex" in pack.downloaded_languages()
     except Exception:
         return False
 
@@ -138,8 +147,11 @@ def _options(raw: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _kind(command: bytes | str) -> Literal["package", "class"]:
-    name = command.decode("utf-8", "ignore") if isinstance(command, bytes) else command
+def _kind(command: bytes | str | None) -> Literal["package", "class"]:
+    if isinstance(command, bytes):
+        name = command.decode("utf-8", "ignore")
+    else:
+        name = command or ""
     return "class" if "Class" in name or "documentclass" in name else "package"
 
 
@@ -152,11 +164,11 @@ def _by_regex(text: str) -> list[Include]:
     ]
 
 
-def _text(node: Any) -> str:
-    return node.text.decode("utf-8", "ignore")
+def _text(node: Node) -> str:
+    return (node.text or b"").decode("utf-8", "ignore")
 
 
-def _by_tree(parser: Any, src: bytes) -> list[Include]:
+def _by_tree(parser: Parser, src: bytes) -> list[Include]:
     found: list[Include] = []
     src = _without_nul(src)
     stack = [parser.parse(src).root_node]
@@ -174,7 +186,7 @@ def _by_tree(parser: Any, src: bytes) -> list[Include]:
                     names |= _names(_text(p))
             found.append(
                 Include(
-                    _kind(cmd.text if cmd is not None else b""),
+                    _kind(cmd.text if cmd is not None else None),
                     frozenset(names),
                     _options(_text(opts)[1:-1]) if opts is not None else (),
                 )

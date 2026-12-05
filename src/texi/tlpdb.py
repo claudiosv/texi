@@ -16,9 +16,11 @@ import hashlib
 import json
 import lzma
 import os
+import platform as _platform
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 import weakref
 from collections import Counter
@@ -1211,9 +1213,6 @@ def platform_arch(
 
     macOS and Windows have one architecture each; unknown combinations give None.
     """
-    import platform as _platform
-    import sys
-
     platform = sys.platform if platform is None else platform
     machine = (_platform.machine() if machine is None else machine).lower()
     if platform == "darwin":

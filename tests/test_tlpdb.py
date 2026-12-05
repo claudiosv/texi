@@ -4,12 +4,12 @@ import json
 import lzma
 import os
 import sqlite3
-import urllib.error
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Never, Self
+from typing import Never
 
-import fakehttp
+import httpx2
 import pytest
 from typer.testing import CliRunner
 
@@ -288,19 +288,6 @@ def test_load_local_missing(tmp_path: Path) -> None:
         tl.load(local=tmp_path / "nope")
 
 
-class FakeResp(io.BytesIO):
-    def __init__(self, body: bytes, url: str, headers: dict[str, str]) -> None:
-        super().__init__(body)
-        self._url = url
-        self.headers = headers
-
-    def geturl(self) -> str:
-        return self._url
-
-    def __enter__(self) -> Self:
-        return self
-
-
 @pytest.fixture
 def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -315,19 +302,61 @@ def _xz() -> bytes:
     return lzma.compress(FIXTURE.read_bytes())
 
 
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> None:
+    """Answer every index download of ``texi.tlpdb`` with ``handler``."""
+    transport = httpx2.MockTransport(handler)
+    monkeypatch.setattr(tl, "_transport", lambda: transport)
+
+
+def mirror(
+    body: bytes | Callable[[], bytes],
+    final: str = FINAL,
+    headers: dict[str, str] | None = None,
+    calls: list[str] | None = None,
+) -> Handler:
+    """Redirect to ``final`` (as mirror.ctan.org does) and serve ``body`` there.
+
+    ``calls`` records the requested URLs, not the redirect hops.
+    """
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url != final:
+            if calls is not None:
+                calls.append(url)
+            return httpx2.Response(302, headers={"Location": final})
+        data = body() if callable(body) else body
+        return httpx2.Response(200, headers=headers or {}, content=data)
+
+    return handle
+
+
+def offline(msg: str = "no network") -> Handler:
+    def handle(request: httpx2.Request) -> Never:
+        raise httpx2.ConnectError(msg, request=request)
+
+    return handle
+
+
 def test_remote_download_then_cache_hit(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[object] = []
+    calls: list[str] = []
+    served = mirror(_xz(), headers={"ETag": '"abc"', "Last-Modified": "Mon"})
 
-    def fake(req, timeout):  # type: ignore[no-untyped-def]
-        calls.append(req)
-        assert timeout == 20
-        assert req.full_url == REPO + "/tlpkg/texlive.tlpdb.xz"
-        assert req.get_header("User-agent").startswith("texi (+https://github.com/")
-        return FakeResp(_xz(), FINAL, {"ETag": '"abc"', "Last-Modified": "Mon"})
+    def fake(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) != FINAL:
+            calls.append(str(request.url))
+            assert request.extensions["timeout"]["connect"] == 20
+            assert request.headers["User-Agent"].startswith(
+                "texi (+https://github.com/"
+            )
+        return served(request)
 
-    fakehttp.serve(monkeypatch, fake)
+    serve(monkeypatch, fake)
     db = tl.load(REPO + "/")
     assert len(db.packages) == 9
     assert db.source == FINAL  # the redirected URI
@@ -339,7 +368,7 @@ def test_remote_download_then_cache_hit(
     assert db.compressed_bytes == len(_xz())
 
     db2 = tl.load(REPO)  # fresh: no network
-    assert len(calls) == 1
+    assert calls == [REPO + "/tlpkg/texlive.tlpdb.xz"]
     assert db2.from_cache
     assert db2.source == FINAL
     assert not db2.offline
@@ -348,9 +377,7 @@ def test_remote_download_then_cache_hit(
 def test_remote_stale_cache_conditional_get_304(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakehttp.serve(
-        monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {"ETag": '"abc"'})
-    )
+    serve(monkeypatch, mirror(_xz(), headers={"ETag": '"abc"'}))
     tl.load(REPO)
     meta = next(cache.glob("*.json"))
     data = json.loads(meta.read_text())
@@ -359,11 +386,11 @@ def test_remote_stale_cache_conditional_get_304(
 
     seen: dict[str, str | None] = {}
 
-    def fake304(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        seen["inm"] = req.get_header("If-none-match")
-        raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)  # type: ignore[arg-type]
+    def fake304(request: httpx2.Request) -> httpx2.Response:
+        seen["inm"] = request.headers.get("If-None-Match")
+        return httpx2.Response(304)
 
-    fakehttp.serve(monkeypatch, fake304)
+    serve(monkeypatch, fake304)
     db = tl.load(REPO)
     assert seen["inm"] == '"abc"'
     assert db.from_cache
@@ -381,14 +408,10 @@ def test_remote_stale_cache_conditional_get_304(
 def test_remote_offline_uses_cache(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    serve(monkeypatch, mirror(_xz()))
     tl.load(REPO)
 
-    def boom(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        msg = "no network"
-        raise urllib.error.URLError(msg)
-
-    fakehttp.serve(monkeypatch, boom)
+    serve(monkeypatch, offline())
     db = tl.load(REPO, refresh=True)
     assert db.from_cache
     assert db.offline
@@ -400,14 +423,15 @@ def test_remote_retries_a_failed_download(
 ) -> None:
     calls: list[str] = []
 
-    def flaky(req, timeout):  # type: ignore[no-untyped-def]
-        calls.append(req.full_url)
-        if len(calls) == 1:
-            msg = "certificate verify failed"
-            raise urllib.error.URLError(msg)
-        return FakeResp(_xz(), FINAL, {})
+    served = mirror(_xz(), calls=calls)
 
-    fakehttp.serve(monkeypatch, flaky)
+    def flaky(request: httpx2.Request) -> httpx2.Response:
+        if not calls:
+            calls.append(str(request.url))
+            raise httpx2.ConnectError("certificate verify failed", request=request)
+        return served(request)
+
+    serve(monkeypatch, flaky)
     notes: list[str] = []
     db = tl.load(REPO, notice=notes.append)
     assert not db.from_cache
@@ -420,15 +444,15 @@ def test_remote_retries_a_failed_download(
 def test_remote_offline_reports_why(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    serve(monkeypatch, mirror(_xz()))
     tl.load(REPO)
     calls: list[str] = []
 
-    def down(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        calls.append(req.full_url)
-        raise urllib.error.HTTPError(req.full_url, 503, "Busy", {}, None)  # type: ignore[arg-type]
+    def down(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(503)
 
-    fakehttp.serve(monkeypatch, down)
+    serve(monkeypatch, down)
     db = tl.load(REPO, refresh=True)
     assert db.offline
     assert len(calls) == len(tl.INDEX_RETRY_DELAYS) + 1
@@ -438,11 +462,7 @@ def test_remote_offline_reports_why(
 
 
 def test_remote_offline_no_cache(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        msg = "no network"
-        raise urllib.error.URLError(msg)
-
-    fakehttp.serve(monkeypatch, boom)
+    serve(monkeypatch, offline())
     with pytest.raises(tl.TlpdbError, match="offline"):
         tl.load(REPO)
 
@@ -450,26 +470,23 @@ def test_remote_offline_no_cache(cache: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_remote_corrupt_download_not_cached(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fakehttp.serve(
-        monkeypatch,
-        lambda req, timeout: FakeResp(b"\xfd7zXZ\x00garbage", FINAL, {}),
-    )
+    serve(monkeypatch, mirror(b"\xfd7zXZ\x00garbage"))
     with pytest.raises(tl.TlpdbError):
         tl.load(REPO)
     assert not list(cache.glob("*.xz"))
 
 
 def _prime(monkeypatch: pytest.MonkeyPatch) -> tl.Tlpdb:
-    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    serve(monkeypatch, mirror(_xz()))
     return tl.load(REPO)
 
 
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(req, timeout) -> Never:  # type: ignore[no-untyped-def]
+    def boom(request: httpx2.Request) -> Never:
         msg = "network used"
         raise AssertionError(msg)
 
-    fakehttp.serve(monkeypatch, boom)
+    serve(monkeypatch, boom)
 
 
 def test_index_layout(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,9 +578,7 @@ def test_corrupt_index_and_xz_redownloads(
     db2.close()
     db2.index_path.write_bytes(b"garbage")  # type: ignore[union-attr]
     db2.cache_path.write_bytes(b"\xfd7zXZ\x00garbage")  # type: ignore[union-attr]
-    fakehttp.serve(
-        monkeypatch, lambda req, timeout: (_ for _ in ()).throw(OSError("down"))
-    )
+    serve(monkeypatch, offline("down"))
     with pytest.raises(tl.TlpdbError, match="offline"):
         tl.load(REPO)
 
@@ -598,7 +613,7 @@ def test_failed_build_leaves_no_partial_index(
         raise sqlite3.OperationalError(msg)
 
     monkeypatch.setattr(tl, "_populate", broken)
-    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    serve(monkeypatch, mirror(_xz()))
     with pytest.raises(tl.TlpdbError, match="cannot build the index"):
         tl.load(REPO)
     assert not list(cache.glob("*.sqlite"))
@@ -614,10 +629,7 @@ def test_stale_index_after_304_uses_new_fetch_time(
     data["fetched"] -= 3 * 24 * 3600
     meta.write_text(json.dumps(data))
 
-    def fake304(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)  # type: ignore[arg-type]
-
-    fakehttp.serve(monkeypatch, fake304)
+    serve(monkeypatch, lambda request: httpx2.Response(304))
     db = tl.load(REPO)
     assert db.fetched is not None
     assert (datetime.now(UTC) - db.fetched).total_seconds() < 60
@@ -787,7 +799,7 @@ def test_cli_group_without_subcommand_runs_stats(
 ) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    fakehttp.serve(monkeypatch, lambda req, timeout: FakeResp(_xz(), FINAL, {}))
+    serve(monkeypatch, mirror(_xz()))
     r = cli()
     assert r.exit_code == 0, r.output
     flat = r.output.replace("\n", "")
@@ -803,11 +815,7 @@ def test_cli_offline_without_cache(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
 
-    def boom(req, timeout) -> Never:  # type: ignore[no-untyped-def]
-        msg = "no network"
-        raise urllib.error.URLError(msg)
-
-    fakehttp.serve(monkeypatch, boom)
+    serve(monkeypatch, offline())
     r = cli("stats", "-r", REPO)
     assert r.exit_code == 1
     assert "Error" in r.output
@@ -824,11 +832,11 @@ def test_cli_repository_from_project(
     )
     urls: list[str] = []
 
-    def fake(req, timeout):  # type: ignore[no-untyped-def]
-        urls.append(req.full_url)
-        return FakeResp(_xz(), req.full_url, {})
+    def fake(request: httpx2.Request) -> httpx2.Response:
+        urls.append(str(request.url))
+        return httpx2.Response(200, content=_xz())
 
-    fakehttp.serve(monkeypatch, fake)
+    serve(monkeypatch, fake)
     r = cli("stats")
     assert r.exit_code == 0, r.output
     assert urls == [REPO + "/tlpkg/texlive.tlpdb.xz"]
@@ -920,8 +928,6 @@ def test_refresh_reports_whether_the_download_differs(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`changed` compares the new bytes with the cached copy: None, False, then True."""
-    import io
-    import lzma
 
     def body(rev: str) -> bytes:
         return lzma.compress(
@@ -929,14 +935,10 @@ def test_refresh_reports_whether_the_download_differs(
         )
 
     current = {"b": body("1")}
-
-    class Resp(io.BytesIO):
-        headers: dict[str, str] = {}
-
-        def geturl(self) -> str:
-            return "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"
-
-    fakehttp.serve(monkeypatch, lambda req, timeout=None: Resp(current["b"]))
+    serve(
+        monkeypatch,
+        mirror(lambda: current["b"], "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"),
+    )
     assert tl.load_remote("https://r.example/tlnet", refresh=True).changed is None
     assert tl.load_remote("https://r.example/tlnet", refresh=True).changed is False
     current["b"] = body("2")
@@ -946,9 +948,6 @@ def test_refresh_reports_whether_the_download_differs(
 def test_older_download_from_a_stale_mirror_is_not_kept(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import io
-    import lzma
-
     def body(rev: str) -> bytes:
         return lzma.compress(
             f"name 00texlive.config\ncategory TLCore\nrevision 1\n\n"
@@ -956,19 +955,15 @@ def test_older_download_from_a_stale_mirror_is_not_kept(
         )
 
     served = [body("200")]
-    calls: list[int] = []
-
-    class Resp(io.BytesIO):
-        headers: dict[str, str] = {}
-
-        def geturl(self) -> str:
-            return "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"
-
-    def fake(req, timeout=None):
-        calls.append(1)
-        return Resp(served[min(len(calls), len(served)) - 1])
-
-    fakehttp.serve(monkeypatch, fake)
+    calls: list[str] = []
+    serve(
+        monkeypatch,
+        mirror(
+            lambda: served[min(len(calls), len(served)) - 1],
+            "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz",
+            calls=calls,
+        ),
+    )
     assert (
         tl.load_remote("https://r.example/tlnet", refresh=True).revisions()["pkg"]
         == 200
@@ -992,18 +987,9 @@ def test_older_download_from_a_stale_mirror_is_not_kept(
 def test_remote_download_reports_progress(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import io
-    import lzma
-
     data = lzma.compress(b"name 00texlive.config\ncategory TLCore\nrevision 1\n" * 1)
 
-    class Resp(io.BytesIO):
-        headers = {"Content-Length": str(len(data))}
-
-        def geturl(self) -> str:
-            return "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"
-
-    fakehttp.serve(monkeypatch, lambda req, timeout=None: Resp(data))
+    serve(monkeypatch, mirror(data, "https://m.example/tlnet/tlpkg/texlive.tlpdb.xz"))
     seen: list[tuple[int, int]] = []
     tl.load_remote(
         "https://r.example/tlnet",

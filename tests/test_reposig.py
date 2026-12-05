@@ -1,12 +1,10 @@
 """Package index verification, with a fake gpgv and a fake repository (no network)."""
 
 import hashlib
-import io
 import lzma
-import urllib.error
 from pathlib import Path
 
-import fakehttp
+import httpx2
 import pytest
 
 from texi import reposig
@@ -21,16 +19,6 @@ GOOD = f"GOODSIG ID TL\nVALIDSIG SUB d 0 0 4 0 1 10 00 {KEY}"
 EXPIRED = f"EXPKEYSIG ID TL\nVALIDSIG SUB d 0 0 4 0 1 10 00 {KEY}"
 
 
-class Resp(io.BytesIO):
-    def __init__(self, body: bytes, url: str) -> None:
-        super().__init__(body)
-        self.headers: dict[str, str] = {}
-        self.url = url
-
-    def geturl(self) -> str:
-        return self.url
-
-
 class Repo:
     """What the mirror serves, by file suffix; every request is recorded."""
 
@@ -42,14 +30,22 @@ class Repo:
             ".asc": b"signature",
         }
         self.urls: list[str] = []
+        self.redirected: set[str] = set()
 
-    def __call__(self, req, timeout=None):
-        url = req.full_url
-        self.urls.append(url)
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url in self.redirected:  # second hop: not a new request
+            self.redirected.remove(url)
+        else:
+            self.urls.append(url)
+        if not url.startswith(MIRROR):  # mirror.ctan.org sends each file elsewhere
+            final = f"{MIRROR}/tlpkg/{url.rsplit('/', 1)[1]}"
+            self.redirected.add(final)
+            return httpx2.Response(302, headers={"Location": final})
         suffix = Path(url).suffix
         if suffix not in self.files:
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
-        return Resp(self.files[suffix], f"{MIRROR}/tlpkg/{url.rsplit('/', 1)[1]}")
+            return httpx2.Response(404)
+        return httpx2.Response(200, content=self.files[suffix])
 
 
 @pytest.fixture
@@ -57,7 +53,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)
     served = Repo()
-    fakehttp.serve(monkeypatch, served)
+    transport = httpx2.MockTransport(served)
+    monkeypatch.setattr(tl, "_transport", lambda: transport)
     return served
 
 

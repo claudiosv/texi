@@ -1,5 +1,6 @@
 """Parser for BibTeX and Biber `.blg` logs."""
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -73,8 +74,6 @@ def biber_temp_sources(bcf_text: str) -> dict[str, str]:
     biber names the copy after the md5 of the data source as written in the
     ``.bcf``, so the name of the log's file can be mapped back.
     """
-    import hashlib
-
     return {
         hashlib.md5(name.encode("utf-8", "surrogatepass")).hexdigest(): name
         for name in map(str.strip, _BCF_SOURCE.findall(bcf_text))

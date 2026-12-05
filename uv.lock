@@ -1546,6 +1546,7 @@ dependencies = [
     { name = "pymupdf-lite" },
     { name = "readchar" },
     { name = "rich" },
+    { name = "tree-sitter" },
     { name = "tree-sitter-language-pack" },
     { name = "typer" },
 ]

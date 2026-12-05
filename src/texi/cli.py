@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import dataclasses
 import functools
@@ -53,10 +52,6 @@ from texi import (
 )
 from texi import tlpdb as tlpdb_mod
 from texi import unused as unused_mod
-from texi._vendor.pyclack.core import ShimmerProgress, is_cancel
-from texi._vendor.pyclack.prompts import Option, confirm, note, outro, select
-from texi._vendor.pyclack.utils.console import console
-from texi._vendor.pyclack.utils.styling import S_BAR_START, Color
 from texi.config import (
     BuildConfig,
     GoMode,
@@ -75,6 +70,9 @@ from texi.logparse import (
     parse_tex_log,
 )
 from texi.logparse_texfmt import parse_texfmt
+from texi.pyclack.core import Option, ShimmerProgress, is_cancel
+from texi.pyclack.prompts import confirm, intro, note, outro, select
+from texi.pyclack.utils.console import console
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -131,20 +129,15 @@ def _debug_cmd(cmd: list[str], out: Console | None = None) -> None:
         (out or console).print(f"[dim]$ {escape(' '.join(map(str, cmd)))}[/dim]")
 
 
-def _intro(title: str) -> None:
-    """Pyclack's intro bar, minus its console.clear() (which wipes build logs)."""
-    console.print(Text.from_markup(f"{Color.gray(S_BAR_START)}  {title}"))
-
-
 def _note(title: str, content: list[str]) -> None:
     """Pyclack note, with lines wrapped so the box fits the terminal."""
     width = max(20, console.width - 8)
     lines = [w for line in content for w in textwrap.wrap(line, width) or [""]]
-    note(title=title, content=lines)
+    note(lines, title)
 
 
 def _confirm(message: str, *, default: bool = False) -> bool:
-    answer = asyncio.run(confirm(message=message, initial_value=default))
+    answer = confirm(message, initial_value=default)
     return not is_cancel(answer) and bool(answer)
 
 
@@ -157,7 +150,7 @@ def _select(
         Option(c, f"{c} - {descriptions[c]}" if descriptions.get(c) else c)
         for c in choices
     ]
-    answer = asyncio.run(select(message=message, options=options))
+    answer = select(message, options)
     return None if is_cancel(answer) else answer
 
 
@@ -901,7 +894,7 @@ def scan(
     debug: DebugOpt = False,
 ) -> None:
     """List packages and classes used by tex/cls/sty files in the current directory."""
-    _intro("texi scan")
+    intro("texi scan")
     files = _source_files(Path.cwd())
     packages = extract_packages_from_tex(Path.cwd(), files)
     _note(
@@ -953,7 +946,7 @@ def init(
     debug: DebugOpt = False,
 ) -> None:
     """Creates a texproject.toml, scanning any .tex files for package dependencies."""
-    _intro("texi init")
+    intro("texi init")
     _prefetch_grammar()
     cwd = Path.cwd()
     config_path = cwd / "texproject.toml"
@@ -1410,7 +1403,7 @@ def sync(
     --command-logfile file
     --package-logfile file
     """
-    _intro("texi sync")
+    intro("texi sync")
     config = load_project_config(Path.cwd() / "texproject.toml")
     _apply_project(config)
     _prefetch_grammar()
@@ -1749,7 +1742,7 @@ def add(
     debug: DebugOpt = False,
 ) -> None:
     """Add packages to texproject.toml and install them into .texenv/."""
-    _intro("texi add")
+    intro("texi add")
     config_path = Path.cwd() / "texproject.toml"
     config = load_project_config(config_path)
     _apply_project(config)
@@ -1825,7 +1818,7 @@ def install(
     debug: DebugOpt = False,
 ) -> None:
     """Install packages into .texenv/; texproject.toml stays untouched."""
-    _intro("texi install")
+    intro("texi install")
     config_path = Path.cwd() / "texproject.toml"
     config = load_project_config(config_path)
     _apply_project(config)
@@ -2497,7 +2490,7 @@ def build(
     debug: DebugOpt = False,
 ) -> None:
     """Generate .latexmkrc and compile the project."""
-    _intro("texi build")
+    intro("texi build")
     if rm_pdf:
         _remove_pdf()
     _run_latexmk(
@@ -2601,7 +2594,7 @@ def fmt(
         msg = "--quiet cannot be combined with --check."
         raise typer.BadParameter(msg)
     if not quiet:
-        _intro("texi fmt")
+        intro("texi fmt")
     cwd = Path.cwd()
     config = load_project_config(cwd / "texproject.toml")
     if levels:
@@ -2712,7 +2705,7 @@ def export(
     debug: DebugOpt = False,
 ) -> None:
     """Export every file in `targets` to Markdown/HTML via pandoc, TeX4ht (make4ht) or LaTeXML, or expand it with latexpand."""
-    _intro(f"texi export {fmt.value}")
+    intro(f"texi export {fmt.value}")
     cwd = Path.cwd()
     config = load_project_config(cwd / "texproject.toml")
     src = (cwd / config.src_dir).resolve()
@@ -2809,7 +2802,7 @@ def clean(
     debug: DebugOpt = False,
 ) -> None:
     """Delete generated files with latexmk."""
-    _intro("texi clean")
+    intro("texi clean")
     _run_latexmk(strict=False, preview=False, clean="-C" if all_files else "-c")
 
 
@@ -2829,7 +2822,7 @@ def preview(
     debug: DebugOpt = False,
 ) -> None:
     """Build, open the viewer, and rebuild on every change (latexmk -pvc). Ctrl-C to stop."""
-    _intro("texi preview")
+    intro("texi preview")
     if rm_pdf:
         _remove_pdf()
     _run_latexmk(
@@ -3141,7 +3134,7 @@ def diff(
     debug: DebugOpt = False,
 ) -> None:
     """Diff an older version of the document (a file or a directory) against a newer one."""
-    _intro("texi diff")
+    intro("texi diff")
     paths = [a for a in ctx.args if not a.startswith("-")]
     if not 1 <= len(paths) <= 2:
         console.print(
@@ -3206,7 +3199,7 @@ def git_diff(
     debug: DebugOpt = False,
 ) -> None:
     """Diff two revisions (or a revision and the working tree) with latexdiff and compile the result."""
-    _intro("texi git-diff")
+    intro("texi git-diff")
     cwd = Path.cwd()
     try:
         revs = gitdiff.parse_args(ctx.args, dashdash=ctx.meta.get("dashdash", False))
@@ -3546,7 +3539,7 @@ def _outline_pdf_fonts(
     "check", help="Report Type 3 fonts, their build sources and appropriate fixes."
 )
 def pdf_fonts_check(pdfs: PdfFontPaths = None) -> None:
-    _intro("texi pdf-fonts check")
+    intro("texi pdf-fonts check")
     _check_pdf_fonts(pdfs)
 
 
@@ -3568,7 +3561,7 @@ def pdf_fonts_outline(
         ),
     ] = True,
 ) -> None:
-    _intro("texi pdf-fonts outline")
+    intro("texi pdf-fonts outline")
     _outline_pdf_fonts(pdfs, output, in_place)
 
 
@@ -3601,7 +3594,7 @@ def substitute_font(
     ] = True,
 ) -> None:
     """Verify every glyph mapping and preserve PDF text advances and positions."""
-    _intro("texi pdf-fonts substitute")
+    intro("texi pdf-fonts substitute")
     if output is not None:
         in_place = False
     target = output or pdf.with_suffix(".substituted.pdf")
@@ -4056,7 +4049,7 @@ def luaotfload(
 )
 def outdated(debug: DebugOpt = False) -> None:
     """Fetch the latest package index and list what `texi sync` would update."""
-    _intro("texi outdated")
+    intro("texi outdated")
     config = load_project_config(Path.cwd() / "texproject.toml")
     _apply_project(config)
     env_dir = Path.cwd() / ".texenv"
@@ -4189,7 +4182,7 @@ def tree(
     debug: DebugOpt = False,
 ) -> None:
     """List installed packages as a dependency tree."""
-    _intro("texi tree")
+    intro("texi tree")
     if invert and package is None:
         console.print("[red]--invert needs --package.[/red]")
         raise typer.Exit(code=1)
@@ -4261,7 +4254,7 @@ def _has_seen(n: deptree.Node) -> bool:
 )
 def unused(debug: DebugOpt = False) -> None:
     """Packages you can remove from texproject.toml without changing the build."""
-    _intro("texi unused")
+    intro("texi unused")
     cwd = Path.cwd()
     env_dir = cwd / ".texenv"
     config = load_project_config(cwd / "texproject.toml")
@@ -4481,7 +4474,7 @@ def cache_prune(
     The cache is shared by all projects: packages another project needs are
     downloaded again on its next `texi sync`.
     """
-    _intro("texi cache prune")
+    intro("texi cache prune")
     env_dir = Path.cwd() / ".texenv"
     managed = archive.managed(env_dir)
     if not managed:

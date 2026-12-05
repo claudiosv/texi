@@ -11,12 +11,13 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.filesize import decimal
 from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
 from texi import tlpdb as tl
-from texi._vendor.pyclack.utils.console import console
+from texi.pyclack.utils.console import console
 
 cache_app = typer.Typer(
     help="Inspect the TeX Live package database and manage the package cache.",
@@ -118,8 +119,6 @@ def _load(
 def _fmt_bytes(n: int | None) -> str:
     if n is None:
         return "-"
-    from rich.filesize import decimal
-
     return f"{decimal(n)} ({n:,} bytes)"
 
 
@@ -447,8 +446,6 @@ def _print_info(
 
 def _fmt_size(value: str | None) -> str:
     if (size := tl.parse_int(value)) is not None:
-        from rich.filesize import decimal
-
         return f"{decimal(size)} ({size:,} bytes)"
     return value or "-"
 
