@@ -61,8 +61,9 @@ def _matplotlib_font_dirs() -> list[Path]:
     spec = importlib.util.find_spec("matplotlib")
     if spec is not None and spec.origin:
         directories.append(Path(spec.origin).parent / "mpl-data" / "fonts")
-    for entry in sys.path:
-        directories.append(Path(entry) / "matplotlib" / "mpl-data" / "fonts")
+    directories.extend(
+        Path(entry) / "matplotlib" / "mpl-data" / "fonts" for entry in sys.path
+    )
     for environment in {Path(sys.prefix), Path.cwd() / ".venv", Path.cwd() / "venv"}:
         directories.extend(
             environment.glob("lib/python*/site-packages/matplotlib/mpl-data/fonts")
@@ -252,7 +253,7 @@ def _replacement_ttf(
         glyph = pen.glyph()
         if glyph.numberOfContours:
             glyph.recalcBounds(None)
-        elif old.glyph_kinds.get(raw) not in {"empty"} and name not in {
+        elif old.glyph_kinds.get(raw) != "empty" and name not in {
             "space",
             "nbspace",
             "nonbreakingspace",

@@ -543,7 +543,7 @@ def test_download_retries_then_succeeds() -> None:
 
     notes: list[str] = []
     client = httpx2.Client(transport=httpx2.MockTransport(handler))
-    entry, fresh = archive.fetch(
+    _entry, fresh = archive.fetch(
         REPO, db.get("bar"), client=client, notice=notes.append
     )
     assert fresh
@@ -648,7 +648,7 @@ def test_first_download_uses_the_index_mirror_then_the_redirector() -> None:
 
     client = httpx2.Client(transport=httpx2.MockTransport(handler))
     notes: list[str] = []
-    entry, fresh = archive.fetch(
+    _entry, fresh = archive.fetch(
         REPO,
         db.get("bar"),
         client=client,

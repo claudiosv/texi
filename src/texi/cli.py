@@ -223,7 +223,7 @@ texfmt_path = shutil.which("tex-fmt")
 
 
 @functools.cache
-def _inflect_engine() -> "inflect.engine":
+def _inflect_engine() -> inflect.engine:
     return inflect.engine()
 
 
@@ -1235,7 +1235,7 @@ def _tl_target() -> Path | None:
 def _chown_tl(target: Path) -> None:
     cmd = ["sudo", "chown", "-R", getpass.getuser(), str(target)]
     _debug_cmd(cmd)
-    if subprocess.run(cmd).returncode != 0:
+    if subprocess.run(cmd, check=False).returncode != 0:
         console.print("[red]chown failed.[/red]")
         raise typer.Exit(code=1)
 
@@ -2639,6 +2639,7 @@ def fmt(
         cmd,
         input=texfmt_config(config.tex_fmt),
         text=True,
+        check=False,
         stdout=subprocess.DEVNULL if quiet else None,
         # tex-fmt logs to stderr: captured and shown in texi's own style, unless --raw/--debug
         stderr=subprocess.DEVNULL
@@ -2757,9 +2758,12 @@ def export(
                 cmd += ["-o", str(target)]
             case ExportFormat.TEX4HT:
                 target = out_dir
+
                 # make4ht mangles absolute -B/-d paths (nests them under the build dir
                 # and leaves output in the source dir), so pass them relative to src.
-                rel = lambda p: os.path.relpath(p, src)  # ruff: ignore[lambda-assignment]
+                def rel(p: str | Path, src: str | Path = src) -> str:
+                    return os.path.relpath(p, src)
+
                 cmd = [
                     program,
                     "-u",
@@ -2844,7 +2848,7 @@ class _RawArgsCommand(TyperCommand):
     the parser would drop; removed up front, options after it still parse.
     """
 
-    def parse_args(self, ctx, args):  # ruff: ignore[missing-type-function-argument]
+    def parse_args(self, ctx, args):
         ctx.meta["dashdash"] = "--" in args
         return super().parse_args(ctx, [a for a in args if a != "--"])
 
@@ -2885,7 +2889,7 @@ def _open_pdf(pdf: Path, config: TexProjectConfig) -> None:
     elif sys.platform == "darwin":
         cmd = ["open", *(["-a", "Skim"] if _skim_app() else []), str(pdf)]
     elif sys.platform == "win32":
-        os.startfile(pdf)
+        os.startfile(pdf)  # noqa: S606 (opens the PDF viewer)
         return
     else:
         cmd = ["xdg-open", str(pdf)]
@@ -3780,7 +3784,7 @@ def info(
 ) -> None:
     """Basic package info, or the current texi environment without a name."""
     if package is not None:
-        from texi import tlpdb_cli  # ruff: ignore[import-outside-top-level]
+        from texi import tlpdb_cli
 
         with tlpdb_cli._load(repository, local, refresh) as db:
             for i, p in enumerate(tlpdb_cli._lookup(db, package)):
@@ -4371,7 +4375,10 @@ def _shell_commands(
     entries = [bin_s, *others] if bin_s else others
     lines: list[str] = []
     if shell is ShellName.FISH:
-        q = lambda v: "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"  # ruff: ignore[lambda-assignment]
+
+        def q(v: str) -> str:
+            return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
         if off:
             lines += [f"set -gx PATH {' '.join(q(p) for p in others)}"]
             lines += [f"set -e {n}" for n in [*names, "TEXI_ENV"]]
@@ -4458,7 +4465,7 @@ app.registered_commands.sort(
     )
 )
 
-from texi.tlpdb_cli import cache_app  # ruff: ignore[module-import-not-at-top-of-file]
+from texi.tlpdb_cli import cache_app  # noqa: E402 (tlpdb_cli imports this module)
 
 
 @cache_app.command("prune")

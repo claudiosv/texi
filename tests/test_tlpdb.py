@@ -1,5 +1,4 @@
 import hashlib
-import io
 import json
 import lzma
 import os
@@ -491,7 +490,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_index_layout(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = _prime(monkeypatch)
-    key = hashlib.sha1(REPO.encode()).hexdigest()
+    key = hashlib.sha1(REPO.encode(), usedforsecurity=False).hexdigest()
     assert sorted(p.name for p in cache.iterdir()) == [
         f"{key}.json",
         f"{key}.sqlite",

@@ -1,5 +1,6 @@
 """Property tests of the CTAN client against arbitrary responses (no network)."""
 
+import contextlib
 import json
 import operator
 from collections.abc import Callable
@@ -210,11 +211,8 @@ def test_any_redirect_gives_none_or_ctan_error(location: str) -> None:
             return httpx2.Response(302, headers={"location": location})
         return httpx2.Response(404)
 
-    with client(handler) as c:
-        try:
-            assert c.package("x") is None
-        except ctan.CtanError:
-            pass
+    with client(handler) as c, contextlib.suppress(ctan.CtanError):
+        assert c.package("x") is None
 
 
 # --- regressions --------------------------------------------------------------

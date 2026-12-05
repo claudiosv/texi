@@ -1,5 +1,4 @@
 """Property tests of the source scanner and the run-away argument locator."""
-# ruff: file-ignore[implicit-namespace-package]
 
 import re
 import time

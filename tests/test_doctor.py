@@ -177,7 +177,7 @@ def test_doctor_rejects_an_unknown_engine(tmp_path, monkeypatch) -> None:
 
 def test_doctor_shows_project_paths_relative(tmp_path, monkeypatch, biblatex) -> None:
     _bin(tmp_path, monkeypatch, **OK_TOOLS)
-    r, out = _doctor(tmp_path, monkeypatch)
+    _r, out = _doctor(tmp_path, monkeypatch)
     assert "✔ kpsewhich: bin/kpsewhich (kpathsea version 6.4.2)" in out
     assert "which biber: bin/biber" in out
     assert str(tmp_path) not in out
@@ -188,7 +188,7 @@ def test_doctor_shows_project_paths_relative(tmp_path, monkeypatch, biblatex) ->
 
 def test_missing_maintenance_tool_is_a_tool_error(tmp_path, monkeypatch) -> None:
     _bin(tmp_path, monkeypatch)
-    with pytest.raises(tools.ToolError, match="^updmap-user: command not found$"):
+    with pytest.raises(tools.ToolError, match=r"^updmap-user: command not found$"):
         tools.updmap_user()
 
 

@@ -6,6 +6,7 @@ line endings, truncated files and garbage. Never raises on text input and all
 regexes are linear, so a 1 MB single line is fine.
 """
 
+import itertools
 import re
 
 from texi.logparse_core import (
@@ -785,7 +786,7 @@ class _Parser:
         """A line-less error followed by `Emergency stop` took its line from that stop."""
         # info messages must not come between them: include_info only adds diagnostics
         diags = [d for d in self.out if d.kind != "info"]
-        for prev, cur in zip(diags, diags[1:], strict=False):
+        for prev, cur in itertools.pairwise(diags):
             if (
                 cur.code == "emergency-stop"
                 and cur.line

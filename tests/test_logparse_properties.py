@@ -1,5 +1,4 @@
 """Property tests of the log parsers: arbitrary and log-shaped text."""
-# ruff: file-ignore[implicit-namespace-package]
 
 import dataclasses
 import time

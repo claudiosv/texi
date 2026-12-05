@@ -159,7 +159,7 @@ def build(
         for c in below(name):
             if c not in nearest:
                 nearest[c] = nearest[name] + 1
-                queue.append(c)  # noqa: B909
+                queue.append(c)
 
     def visit(name: str, level: int, path: tuple[str, ...]) -> Node:
         node = Node(name, g.revisions.get(name, "?"))

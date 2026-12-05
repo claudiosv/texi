@@ -33,7 +33,7 @@ def make_font(
     fb.setupCharacterMap({ord(n): n for n in names if len(n) == 1})
     fb.setupGlyf(glyphs)
     # Deliberately different from the PDF's 500-unit advances.
-    fb.setupHorizontalMetrics({n: (900, 0) for n in order})
+    fb.setupHorizontalMetrics(dict.fromkeys(order, (900, 0)))
     fb.setupHorizontalHeader(ascent=800, descent=-200)
     fb.setupNameTable({
         "familyName": family,
@@ -230,7 +230,7 @@ def test_private_unicode_cff_glyphs(tmp_path: Path) -> None:
         charstrings,
         {},
     )
-    fb.setupHorizontalMetrics({name: (500, 0) for name in names})
+    fb.setupHorizontalMetrics(dict.fromkeys(names, (500, 0)))
     fb.setupHorizontalHeader(ascent=800, descent=-200)
     fb.setupNameTable({"familyName": "PrivateItalic", "styleName": "Regular"})
     fb.setupOS2(
@@ -538,6 +538,7 @@ def test_cleaned_font_resource_can_be_included_by_pdftex(tmp_path: Path) -> None
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "include.pdf").is_file()

@@ -75,7 +75,9 @@ def biber_temp_sources(bcf_text: str) -> dict[str, str]:
     ``.bcf``, so the name of the log's file can be mapped back.
     """
     return {
-        hashlib.md5(name.encode("utf-8", "surrogatepass")).hexdigest(): name
+        hashlib.md5(
+            name.encode("utf-8", "surrogatepass"), usedforsecurity=False
+        ).hexdigest(): name
         for name in map(str.strip, _BCF_SOURCE.findall(bcf_text))
     }
 

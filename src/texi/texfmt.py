@@ -174,7 +174,11 @@ def installed_version(env_dir: Path, arch: str | None = None) -> str | None:
     if arch and (path := installed(env_dir, arch)):
         try:
             out = subprocess.run(
-                [str(path), "--version"], capture_output=True, text=True, timeout=10
+                [str(path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
             ).stdout
         except OSError, ValueError, subprocess.SubprocessError:  # ValueError: not text
             return None

@@ -57,7 +57,12 @@ def _git(
         env.pop(name, None)
     try:
         result = subprocess.run(
-            ["git", *args], cwd=cwd, env=env, capture_output=True, text=text
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=text,
+            check=False,
         )
     except FileNotFoundError as e:
         raise GitError("git not found") from e
@@ -73,7 +78,7 @@ def repo_info(cwd: Path) -> tuple[Path, str]:
         out = _git(["rev-parse", "--show-toplevel", "--show-prefix"], cwd).stdout
     except GitError as e:
         raise GitError(f"not inside a git repository ({e})") from e
-    top, prefix = (out.splitlines() + ["", ""])[:2]
+    top, prefix = [*out.splitlines(), "", ""][:2]
     return Path(top), prefix
 
 
@@ -106,7 +111,7 @@ def export_rev(sha: str, prefix: str, dest: Path, top: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
         try:
-            archive.extractall(dest, filter=_no_links)
+            archive.extractall(dest, filter=_no_links)  # noqa: S202 (filtered)
         except tarfile.FilterError as e:
             raise GitError(f"refusing to export {sha[:12]}: {e}") from e
 

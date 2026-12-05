@@ -147,7 +147,7 @@ def test_biber_temp_file_is_mapped_and_explained() -> None:
 
     from texi.logparse_bib import biber_temp_sources, explain_syntax, parse_blg
 
-    md5 = hashlib.md5(b"main.bib").hexdigest()
+    md5 = hashlib.md5(b"main.bib", usedforsecurity=False).hexdigest()
     blg = (
         "[961] Biber.pm:132> WARN - BibTeX subsystem: "
         f"/var/folders/x/T/biber_tmp_ab/{md5}_41959.utf8, line 3, warning: "

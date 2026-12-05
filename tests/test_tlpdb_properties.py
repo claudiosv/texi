@@ -411,7 +411,7 @@ def test_an_index_of_an_older_schema_is_rebuilt_from_the_download(
 ) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     repo = "https://r.example"
-    key = hashlib.sha1(repo.encode()).hexdigest()
+    key = hashlib.sha1(repo.encode(), usedforsecurity=False).hexdigest()
     cdir = tl.cache_dir()
     cdir.mkdir(parents=True)
     text = f"name a\nlongdesc x{LINE_SEPARATOR}name evil\n"

@@ -1359,7 +1359,9 @@ def _newest_revision(text: str) -> int:
 
 def has_cache(repository: str) -> bool:
     """True if an index or a downloaded copy of ``repository`` is cached."""
-    key = hashlib.sha1(normalize_repository(repository).encode()).hexdigest()
+    key = hashlib.sha1(
+        normalize_repository(repository).encode(), usedforsecurity=False
+    ).hexdigest()
     return any((cache_dir() / f"{key}.{ext}").is_file() for ext in ("sqlite", "xz"))
 
 
@@ -1536,7 +1538,7 @@ def load_remote(
         If verification fails and no usable cache exists.
     """
     repo = normalize_repository(repository)
-    key = hashlib.sha1(repo.encode()).hexdigest()
+    key = hashlib.sha1(repo.encode(), usedforsecurity=False).hexdigest()
     cdir = cache_dir()
     xz = cdir / f"{key}.xz"
     meta_path = cdir / f"{key}.json"

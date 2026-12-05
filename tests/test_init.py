@@ -21,7 +21,7 @@ def test_init_discovers_targets(tmp_path, monkeypatch, paths, src_dir, targets):
     monkeypatch.setattr(cli, "_prefetch_grammar", lambda: None)
     monkeypatch.setattr(cli, "resolve_dependencies", lambda *args: [])
     monkeypatch.setattr(cli, "_create_env", lambda *args: None)
-    for name in paths + ["build/old.tex", ".hidden/old.tex", ".texenv/old.tex"]:
+    for name in [*paths, "build/old.tex", ".hidden/old.tex", ".texenv/old.tex"]:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(r"\documentclass{article}")

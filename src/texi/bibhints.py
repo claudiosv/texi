@@ -168,9 +168,9 @@ def _datamodel(d: Diagnostic, bibs: Bibs) -> str | None:
 
 
 def _missing_source(d: Diagnostic, bibs: Bibs) -> str | None:
-    if m := _QUOTED.search(d.message):
-        name = m.group(1)
-    elif m := re.search(r"database file (\S+)", d.message):
+    if (m := _QUOTED.search(d.message)) or (
+        m := re.search(r"database file (\S+)", d.message)
+    ):
         name = m.group(1)
     elif d.file:
         name = d.file

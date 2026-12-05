@@ -1116,7 +1116,7 @@ def run(
             re.findall(
                 r"^name (\S+)$",
                 ctx.tlpdb.read_text(encoding="utf-8", errors="replace"),
-                re.M,
+                re.MULTILINE,
             )
         )
     except OSError as e:

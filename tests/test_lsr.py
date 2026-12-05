@@ -138,8 +138,8 @@ def test_activate_prints_only_shell_code(
     lines = r.output.splitlines()
     assert lines[0] == f"export PATH={root}/bin/universal-darwin:/usr/bin:/bin"
     assert f"export TEXMFROOT={root}" in lines
-    assert any(l.startswith("unset ") and "TEXINPUTS" in l for l in lines)
-    assert all(l.startswith(("export ", "unset ")) for l in lines)  # safe to eval
+    assert any(ln.startswith("unset ") and "TEXINPUTS" in ln for ln in lines)
+    assert all(ln.startswith(("export ", "unset ")) for ln in lines)  # safe to eval
     # every line is valid shell and puts the tree first
     out = subprocess.run(
         ["sh", "-c", 'eval "$1"; echo "$PATH"; echo "$TEXI_ENV"', "sh", r.output],

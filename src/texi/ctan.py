@@ -578,7 +578,7 @@ class CtanClient:
         phrase: str,
         *,
         offset: int = 0,
-        max: int = 16,  # ruff: ignore[builtin-argument-shadowing]
+        max: int = 16,
         packages: bool | None = None,
         authors: bool | None = None,
         topics: bool | None = None,

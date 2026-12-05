@@ -189,7 +189,7 @@ def test_list_command_is_plain_and_filters(project: Path) -> None:
     assert r.exit_code == 0, r.output
     lines = r.output.splitlines()
     assert lines[0].split() == ["app", "r3"]  # sorted, aligned, no banner
-    assert not any("universal-darwin" in l or "00texlive" in l for l in lines)
-    assert [l.split()[0] for l in lines] == sorted(l.split()[0] for l in lines)
+    assert not any("universal-darwin" in ln or "00texlive" in ln for ln in lines)
+    assert [ln.split()[0] for ln in lines] == sorted(ln.split()[0] for ln in lines)
     r = runner.invoke(cli.app, ["list", "--explicit"])
-    assert [l.split() for l in r.output.splitlines()] == [["lib", "r2"]]
+    assert [ln.split() for ln in r.output.splitlines()] == [["lib", "r2"]]

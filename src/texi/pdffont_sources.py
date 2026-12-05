@@ -16,7 +16,7 @@ class BuildInputs:
     inputs: set[Path]
 
     @classmethod
-    def read(cls, fls_path: Path, pdf: Path, base: Path) -> "BuildInputs":
+    def read(cls, fls_path: Path, pdf: Path, base: Path) -> BuildInputs:
         fls = latexmk_files.load_fls(fls_path)
         if not fls.pwd:
             fls.pwd = str(base)
@@ -153,9 +153,9 @@ class FontSources:
                 pk_files = []
                 if self.build is not None:
                     for path in self.build.inputs:
-                        if re.search(r"(?:\.\d+)?\.?pk$", path.name, re.I):
+                        if re.search(r"(?:\.\d+)?\.?pk$", path.name, re.IGNORECASE):
                             name = re.sub(
-                                r"(?:\.\d+)?\.?pk$", "", path.name, flags=re.I
+                                r"(?:\.\d+)?\.?pk$", "", path.name, flags=re.IGNORECASE
                             )
                             if _bare(name) in names:
                                 pk_files.append(path)
@@ -184,7 +184,7 @@ def advice(source: Source, font: pdffonts.Type3Font) -> list[str]:
     if source.kind == "native":
         lines = ["Use scalable TeX fonts for this document, then run texi build."]
         if any(
-            re.match(r"(?:cm[a-z]|ec[a-z]|tc[a-z]|sfrm)", path.name, re.I)
+            re.match(r"(?:cm[a-z]|ec[a-z]|tc[a-z]|sfrm)", path.name, re.IGNORECASE)
             for path in source.files
         ):
             lines.append(
