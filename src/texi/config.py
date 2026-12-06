@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# tex-fmt --error/--warn/--info/--trace
+Verbosity = Literal["error", "warn", "info", "trace"]
+
 
 class PdfMode(StrEnum):
     """latexmk's $pdf_mode: how the PDF is produced.
@@ -259,7 +262,7 @@ class TexFmtConfig(BaseModel):
     wrap_chars: list[str] = Field(default_factory=list)
     format_tables: bool = False
     # tex-fmt's log level: "error" (hide warnings), "warn", "info" or "trace"
-    verbosity: Literal["error", "warn", "info", "trace"] = "warn"
+    verbosity: Verbosity = "warn"
 
 
 class TexProjectConfig(BaseModel):

@@ -103,7 +103,9 @@ def test_repeated_section_and_keys_lossless() -> None:
     assert p.fields["postaction"] == ["shortcut"]
     assert [f.path for f in p.files["binfiles:a"]] == ["bin/a/one", "bin/a/two"]
     assert p.sizes["binfiles:a"] == 3
-    assert p.to_dict()["fields"]["execute"] == ["addMap x.map", "addMap y.map"]
+    fields = p.to_dict()["fields"]
+    assert isinstance(fields, dict)
+    assert fields["execute"] == ["addMap x.map", "addMap y.map"]
 
 
 # --- queries -----------------------------------------------------------------

@@ -58,6 +58,7 @@ from texi.config import (
     ProjectConfig,
     TexFmtConfig,
     TexProjectConfig,
+    Verbosity,
 )
 from texi.ctan import CtanClient
 from texi.logparse import (
@@ -2577,7 +2578,7 @@ def fmt(
     debug: DebugOpt = False,
 ) -> None:
     """Format .tex files with tex-fmt, using settings from [tex-fmt] in texproject.toml."""
-    levels = [
+    levels: list[Verbosity] = [
         level
         for level, on in (
             ("info", verbose or info),
@@ -4079,7 +4080,7 @@ def outdated(debug: DebugOpt = False) -> None:
         infrastructure=standalone,
     )
     rows = [
-        (n, archive.installed_revision(env_dir, n), db.get(n).revision)
+        (n, archive.installed_revision(env_dir, n), db.packages[n].revision)
         for n in sorted(pl.updates)
     ]
     for name, have, new in rows:
@@ -4213,7 +4214,7 @@ def tree(
         roots = g.roots()
     if explicit and package is None:
         only = deptree.closure(g, roots)
-    if invert and project_only:
+    if invert and project_only and package is not None:
         listed = {d for d in config.dependencies if d in g.revisions}
         g = deptree.contract(g, listed | {package})
     nodes = deptree.build(g, roots, depth=depth, invert=invert, only=only)
@@ -4457,13 +4458,14 @@ _ORDER = [
     "mktexlsr",
     "luaotfload",
 ]
-app.registered_commands.sort(
-    key=lambda c: (
-        _ORDER.index(c.callback.__name__)
-        if c.callback.__name__ in _ORDER
-        else len(_ORDER)
-    )
-)
+
+
+def _order(command: typer.models.CommandInfo) -> int:
+    name = getattr(command.callback, "__name__", "")
+    return _ORDER.index(name) if name in _ORDER else len(_ORDER)
+
+
+app.registered_commands.sort(key=_order)
 
 from texi.tlpdb_cli import cache_app  # noqa: E402 (tlpdb_cli imports this module)
 

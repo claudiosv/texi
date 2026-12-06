@@ -34,7 +34,7 @@ def test_missing_entry_case() -> None:
 
 def test_missing_entry_without_bibs() -> None:
     (d,) = parse_blg('Warning--I didn\'t find a database entry for "x"\n')
-    assert "\\bibliography" in explain(d, {})
+    assert "\\bibliography" in (explain(d, {}) or "")
 
 
 def test_duplicate_lists_locations() -> None:
@@ -48,7 +48,7 @@ def test_undefined_string() -> None:
     (d,) = parse_blg(
         'Warning--string name "foo" is undefined\n--line 3 of file r.bib\n'
     )
-    assert "bare word" in explain(d, {})
+    assert "bare word" in (explain(d, {}) or "")
 
 
 def test_empty_field_names_entry_line() -> None:
@@ -60,7 +60,7 @@ def test_empty_field_names_entry_line() -> None:
 def test_datamodel_typo_and_missing() -> None:
     inv = "[1] U.pm:1> WARN - Datamodel: Entry 'doe2021' (refs.bib): Invalid field 'jorunal' for entrytype 'article'\n"
     (d,) = parse_blg(inv)
-    assert "'journal'" in explain(d, _bibs())
+    assert "'journal'" in (explain(d, _bibs()) or "")
     miss = "[1] U.pm:1> WARN - Datamodel: Entry 'doe2021' (refs.bib): Missing mandatory field 'journaltitle'\n"
     (d,) = parse_blg(miss)
     h = explain(d, _bibs())
@@ -71,7 +71,7 @@ def test_missing_source_similar_file() -> None:
     (d,) = parse_blg(
         "[1] U.pm:1> ERROR - Data source 'ref.bib' not found in section 0\n"
     )
-    assert "refs.bib" in explain(d, _bibs())
+    assert "refs.bib" in (explain(d, _bibs()) or "")
 
 
 def test_bibtex_syntax_quotes_line() -> None:

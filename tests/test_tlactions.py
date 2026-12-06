@@ -529,7 +529,7 @@ def standalone_env(tmp_path: Path) -> Path:
     tools = env / "bin" / ARCH
     tools.mkdir(parents=True)
     for name in ("updmap-sys", "fmtutil-sys", "pdftex", "kpsewhich"):
-        shutil.copy2(shutil.which(name), tools / name)
+        shutil.copy2(shutil.which(name) or pytest.fail("not on PATH"), tools / name)
     heads = env / "texmf-dist/tex/generic/config"
     heads.mkdir(parents=True)
     (heads / "language.us").write_text("% English\n")
@@ -613,7 +613,7 @@ def test_missing_standalone_updmap_retries_without_system_fallback(
     assert pending(env)["maps"]
     assert shims.calls("updmap-sys") == []
     assert (env / "texmf-dist/web2c/updmap.cfg").is_file()
-    shutil.copy2(shutil.which("updmap-sys"), tool)
+    shutil.copy2(shutil.which("updmap-sys") or pytest.fail("not on PATH"), tool)
     result = install(env, ["fontpkg"], standalone=True)
     assert result.installed == []
     assert not result.actions.maps_failed
@@ -651,7 +651,7 @@ def test_missing_format_prerequisite_defers_only_formats_and_retries(
     assert result.actions.failed_formats == ["myfmt/pdftex"]
     assert pending(env)["formats"] == ["myfmt/pdftex"]
     assert not pending(env)["maps"]
-    shutil.copy2(shutil.which(missing), tool)
+    shutil.copy2(shutil.which(missing) or pytest.fail("not on PATH"), tool)
     result = install(env, ["fontpkg", "fmtpkg"], standalone=True)
     assert result.installed == []
     assert result.actions.failed_formats == []

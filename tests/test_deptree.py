@@ -179,7 +179,10 @@ def test_tree_command_errors(project: Path) -> None:
 
 
 def test_build_tree_is_the_old_tree_command() -> None:
-    names = [c.name or c.callback.__name__ for c in cli.app.registered_commands]
+    names = [
+        c.name or getattr(c.callback, "__name__", "")
+        for c in cli.app.registered_commands
+    ]
     assert "build-tree" in names
     assert "tree" in names
 

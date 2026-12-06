@@ -125,3 +125,15 @@ allowed-confusables = ["’", "ℹ"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S108", "S311", "PLW0108"]
+
+[tool.ty.src]
+exclude = ["font-substitution-test"]
+
+# Tests read optional results directly (a None fails the test anyway) and pass
+# hand-made fakes where real types are expected.
+[[tool.ty.overrides]]
+include = ["tests/**"]
+
+[tool.ty.overrides.rules]
+missing-union-attribute = "ignore"
+invalid-argument-type = "ignore"
