@@ -329,9 +329,9 @@ def _run_latexmk(
     else:
         rc_input = rc_text
         rc_arg = "/dev/stdin"
-        if cli_common.DEBUG:
+        if cli_common.state.debug:
             console.print("[dim]Piping generated latexmkrc to latexmk[/dim]")
-    if cli_common.DEBUG:
+    if cli_common.state.debug:
         console.print("[dim]--- generated latexmkrc ---[/dim]")
         console.print(
             rc_text.rstrip("\n"), markup=False, highlight=False, soft_wrap=True
@@ -354,7 +354,7 @@ def _run_latexmk(
         env["max_print_line"] = str(MAX_PRINT_LINE)  # Avoid line wrapping in logs
         env["error_line"] = "254"  # longest allowed, keeps error context whole
         env["half_error_line"] = "238"
-        if cli_common.DEBUG:
+        if cli_common.state.debug:
             console.print("[dim]Using local .texenv for compilation[/dim]")
     else:
         console.print(
@@ -370,7 +370,7 @@ def _run_latexmk(
             "[red]latexmk not found in .texenv/. Run `texi sync` to install it.[/red]"
         )
         raise typer.Exit(code=1)
-    if cli_common.DEBUG:
+    if cli_common.state.debug:
         console.print(f"[dim]latexmk: {escape(str(shutil.which('latexmk')))}[/dim]")
         changed = {k: v for k, v in env.items() if os.environ.get(k) != v}
         if config.src_dir not in {"", "."}:  # set by the generated .latexmkrc
@@ -710,10 +710,10 @@ def fmt(
         stderr=subprocess.DEVNULL
         if quiet
         else None
-        if (raw or cli_common.DEBUG)
+        if (raw or cli_common.state.debug)
         else subprocess.PIPE,
     )
-    if not quiet and not (raw or cli_common.DEBUG):
+    if not quiet and not (raw or cli_common.state.debug):
         diags = parse_texfmt(
             run.stderr or "", formatted=not check
         )  # the file changed unless --check

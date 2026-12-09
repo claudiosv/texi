@@ -153,7 +153,7 @@ def _resolver_tlpdb(
     except tlpdb_mod.TlpdbVerifyError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
     except (tlpdb_mod.TlpdbError, OSError, sqlite3.Error) as e:
-        if cli_common.DEBUG:
+        if cli_common.state.debug:
             console.print(f"[dim]tlpdb index unavailable: {escape(str(e))}[/dim]")
     old = _tlpdb_memo
     if isinstance(old, tlpdb_mod.Tlpdb) and old is not db:
@@ -276,7 +276,7 @@ def find_bundle_for_sty(
         except sqlite3.Error:
             found = []
         if found:
-            if cli_common.DEBUG:
+            if cli_common.state.debug:
                 console.print(f"[dim]{escape(sty_name)}: found in tlpdb index[/dim]")
             if cache is not None:
                 cache[sty_name] = found
@@ -291,7 +291,7 @@ def find_bundle_for_sty(
         if ctan:
             exact = [b for b in bundles if b in ctan]
             bundles = exact or ([] if bundles else ctan) or bundles
-    if cli_common.DEBUG:
+    if cli_common.state.debug:
         console.print(f"[dim]{escape(sty_name)}: CTAN fallback[/dim]")
     answered = settled or ctan is not None  # an unanswered CTAN query is not remembered
     if cache is not None and answered and (bundles or consulted):
@@ -317,19 +317,6 @@ def resolve_dependencies(
     save_sty_cache(cache)
 
     return sorted(dependencies)
-
-
-def _usertree_packages(env_dir: Path) -> set[str]:
-    """Names of packages recorded in the .texenv tlpdb."""
-    tlpdb = env_dir / "tlpkg" / "texlive.tlpdb"
-    if not tlpdb.exists():
-        return set()
-    return {
-        line[5:].strip()
-        # not splitlines(): U+2028 in a longdesc must not start a new line
-        for line in tlpdb.read_text(encoding="utf-8", errors="replace").split("\n")
-        if line.startswith("name ")
-    }
 
 
 def _activate_env(env_dir: Path) -> None:
@@ -459,7 +446,7 @@ def _archive_install(
             prog.on_progress(label)
 
     def log(msg: str) -> None:
-        if cli_common.DEBUG:
+        if cli_common.state.debug:
             console.print(f"[dim]{escape(msg)}[/dim]")
 
     def install(index: tlpdb_mod.Tlpdb) -> archive.Result:

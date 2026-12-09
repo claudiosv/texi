@@ -42,16 +42,16 @@ class State:
     texfmt_path: str | None = field(default_factory=lambda: shutil.which("tex-fmt"))
     #: ``[project] repository`` from texproject.toml, recorded in texi.lock.
     project_repository: str | None = None
+    #: ``--debug``: echo every external command and its output.
+    debug: bool = False
 
 
 state = State()
 
-DEBUG = False
-
 
 def _set_debug(value: bool) -> None:
-    global DEBUG
-    DEBUG = DEBUG or value
+    # Only ever switches debug on: --debug may come before and after the command.
+    state.debug = state.debug or value
 
 
 # Accepted both before the command (`texi --debug sync`) and after it.
@@ -67,7 +67,7 @@ DebugOpt = Annotated[
 
 
 def _debug_cmd(cmd: list[str], out: Console | None = None) -> None:
-    if DEBUG:
+    if state.debug:
         (out or console).print(f"[dim]$ {escape(' '.join(map(str, cmd)))}[/dim]")
 
 
@@ -102,7 +102,7 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
     result = subprocess.run(
         cmd, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL
     )
-    if DEBUG:
+    if state.debug:
         console.print(
             "[dim]"
             + escape(

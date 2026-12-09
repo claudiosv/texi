@@ -521,7 +521,6 @@ def test_installed_packages_come_from_real_tlpdb_lines(sep: str, revision: str) 
         env_dir = Path(tmp)
         (env_dir / "tlpkg").mkdir()
         (env_dir / "tlpkg" / "texlive.tlpdb").write_text(text, encoding="utf-8")
-        assert env_setup._usertree_packages(env_dir) == {"good"}
         assert project_cli._categories(env_dir) == {}
         revs = project_cli._package_revisions(env_dir, ["good", "evil"])
     ok = revision.isascii() and revision.isdigit() and len(revision) < 19

@@ -42,6 +42,7 @@ def _restore_environ(monkeypatch: pytest.MonkeyPatch):
 
     saved = os.environ.copy()
     monkeypatch.setattr(cli_common.state, "latexmk_path", cli_common.state.latexmk_path)
+    monkeypatch.setattr(cli_common.state, "debug", False)  # --debug only switches on
     yield
     os.environ.clear()
     os.environ.update(saved)

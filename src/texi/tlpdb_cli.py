@@ -38,7 +38,7 @@ def _set_debug(value: bool) -> None:
 
 
 def _debug() -> bool:
-    return cli_common.DEBUG
+    return cli_common.state.debug
 
 
 RepoOpt = Annotated[

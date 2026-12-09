@@ -1101,7 +1101,9 @@ def _categories(env_dir: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     name = None
     text = (env_dir / "tlpkg" / "texlive.tlpdb").read_text(encoding="utf-8")
-    for line in text.split("\n"):  # not splitlines(): see _usertree_packages
+    for line in text.split(
+        "\n"
+    ):  # not splitlines(): U+2028 in a longdesc must not start a new line
         if line.startswith("name "):
             name = line[5:].strip()
         elif line.startswith("category ") and name:
