@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 — 2026-12-08
+
+### Changed
+
+- **tree-sitter-language-pack 2.** texi now uses version 2.1 of the grammar pack. With 2.x installed, texi 1.2.1 stopped at startup with `ImportError: cannot import name 'get_parser'`.
+- **The BibTeX grammar is fetched up front.** `texi init` and `texi sync` now download the BibTeX grammar along with the LaTeX one, with a spinner while each downloads. `texi build` can then explain bibtex and biber errors offline. Both grammars are kept in `~/.cache/texi/grammar`.
+- **Old grammar caches are removed.** The pack keeps each of its versions in a separate directory of about 30 MB. Once both grammars are on disk, texi deletes the directories of other versions.
+- **Dependencies have upper bounds.** Each dependency is capped below its next major version, or its next minor version while it is still at 0.x, so a breaking release is no longer installed automatically.
+
+### Fixed
+
+- **Package fields that look like markup.** `texi cache info` crashed with a `MarkupError` when a package's field name and value together formed a Rich tag, such as `x[/` and `]`. The same could happen in 11 other messages that combine paths, error text or names. Each message is now escaped as a whole.
+- **`.bib` hints without the BibTeX grammar.** When the grammar was not downloaded and there was no network, `texi build` stopped with an error. It now leaves the bibtex and biber errors without hints.
+
 ## 1.2.1 — 2026-12-04
 
 ### Changed
