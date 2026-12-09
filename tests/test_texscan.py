@@ -79,3 +79,35 @@ def test_documentclass_tree(tree):
         rb"\begin{verbatim}\documentclass{article}\end{verbatim}"
     )
     assert not texscan.has_documentclass(rb"\iffalse \documentclass{article}\fi")
+
+
+def test_prune_old_versions_keeps_current_and_unrelated(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tree-sitter-language-pack"
+    for name in ("v1.25.0", "v1.29.0", "v2.1.0/libs", "notes", "v2-beta"):
+        (root / name).mkdir(parents=True)
+    (root / "v10").mkdir()
+
+    class FakePack:
+        def cache_dir(self) -> str:
+            return str(root / "v2.1.0" / "libs")
+
+    monkeypatch.setattr(texscan, "_pack", lambda: FakePack())
+    removed = texscan.prune_old_versions()
+    assert sorted(p.name for p in removed) == ["v1.25.0", "v1.29.0", "v10"]
+    assert sorted(p.name for p in root.iterdir()) == ["notes", "v2-beta", "v2.1.0"]
+
+
+def test_prune_old_versions_skips_unexpected_layout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "v1.0.0").mkdir()
+
+    class FakePack:
+        def cache_dir(self) -> str:
+            return str(tmp_path / "libs")
+
+    monkeypatch.setattr(texscan, "_pack", lambda: FakePack())
+    assert texscan.prune_old_versions() == []
+    assert (tmp_path / "v1.0.0").is_dir()

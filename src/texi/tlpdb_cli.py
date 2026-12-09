@@ -416,7 +416,9 @@ def _print_info(
         console.print("[bold]Other fields[/bold]")
         for k, vs in other:
             for v in vs:
-                console.print(f"  {escape(k)}: {escape(v)}")
+                # One escape over the joined text: escaping k and v apart lets
+                # k="x[/" and v="]" join into the tag "[/: ]".
+                console.print(f"  {escape(f'{k}: {v}')}")
         console.print()
     total = sum(len(v) for v in p.files.values())
     if not total:

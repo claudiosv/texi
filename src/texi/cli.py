@@ -745,14 +745,27 @@ _SCAN_SUFFIXES = {".tex", ".cls", ".sty", ".bbx", ".cbx", ".def", ".ltx"}
 
 
 def _prefetch_grammar() -> None:
-    """Fetch the LaTeX grammar once, from a command that needs the network anyway.
+    """Fetch the LaTeX and BibTeX grammars once, from a command that needs the network anyway.
 
-    Later scans (``texi build``'s hints, ``texi unused``) then work offline.
+    Later scans (``texi build``'s hints, ``texi unused``) then work offline. Once
+    all grammars are on disk, caches left by other pack versions are deleted.
     """
-    if texscan.is_cached():
-        return
-    console.print("[dim]Fetching the LaTeX grammar (once)...[/dim]")
-    if not texscan.prefetch():
+    labels = {"latex": "LaTeX", "bibtex": "BibTeX"}
+    failed: set[str] = set()
+    if missing := texscan.missing_grammars():
+        with console.status("") as status:
+            for name in missing:
+                status.update(f"Fetching the {labels[name]} grammar (once)…")
+                if not texscan.prefetch(name):
+                    failed.add(name)
+    if not failed:
+        texscan.prune_old_versions()
+    if "bibtex" in failed:
+        console.print(
+            "[yellow]Could not fetch the BibTeX grammar; build errors from bibtex "
+            "and biber get no .bib hints until it downloads.[/yellow]"
+        )
+    if "latex" in failed:
         console.print(
             "[yellow]Could not fetch the LaTeX grammar; falling back to a plainer "
             "source scan that also counts commented-out \\usepackage lines.[/yellow]"
@@ -1299,7 +1312,7 @@ def _report_failed(result: archive.Result, what: str) -> None:
     failed = list(getattr(result, "failed", None) or [])
     if failed:
         console.print(
-            f"[red]Could not install {escape(what)}: {escape(', '.join(map(str, failed)))}[/red]"
+            f"[red]{escape(f'Could not install {what}: ' + ', '.join(map(str, failed)))}[/red]"
         )
         raise typer.Exit(code=1)
 
@@ -1937,7 +1950,12 @@ def _explain_bib(diags: list[Diagnostic], config: TexProjectConfig) -> None:
             for part in p.relative_to(base).parts[:-1]
         )
     }
-    bibs = {str(p): bibparse.parse_bib_file(p) for p in sorted(paths)}
+    try:
+        bibs = {str(p): bibparse.parse_bib_file(p) for p in sorted(paths)}
+    except OSError:
+        raise
+    except Exception:  # BibTeX grammar not cached and the download failed
+        return
     for d in todo:
         d.hint = bibhints.explain(d, bibs)
 
@@ -2032,9 +2050,7 @@ def _print_diagnostics(
     shown_boxes = boxes if all_warnings else boxes[:5]
     for d in shown_boxes:
         loc = _location(d, config)
-        console.print(
-            f"[dim]▫ {escape(loc + '  ' if loc else '')}{escape(d.message)}[/dim]"
-        )
+        console.print(f"[dim]▫ {escape((loc + '  ' if loc else '') + d.message)}[/dim]")
     if len(boxes) > len(shown_boxes):
         console.print(
             f"[dim]  … and {len(boxes) - len(shown_boxes)} more boxes "
@@ -2102,7 +2118,7 @@ def _warn_type3(pdf: Path, fls_path: Path | None = None) -> None:
         fonts = pdffonts.find_type3(pdf)
     except Exception as e:
         console.print(
-            f"[dim]Could not check {escape(pdf.name)} for Type 3 fonts: {escape(str(e))}[/dim]"
+            f"[dim]{escape(f'Could not check {pdf.name} for Type 3 fonts: {e}')}[/dim]"
         )
         return
     if not fonts:
@@ -2127,7 +2143,7 @@ def _warn_type3(pdf: Path, fls_path: Path | None = None) -> None:
                     source_fonts = pdffonts.find_type3(source)
                 except Exception as e:
                     console.print(
-                        f"[dim]  Could not check {escape(str(source))}: {escape(str(e))}[/dim]"
+                        f"[dim]  {escape(f'Could not check {source}: {e}')}[/dim]"
                     )
                     continue
                 if source_fonts:
@@ -2325,7 +2341,7 @@ def _run_latexmk(
             for k in ("BIBINPUTS", "TEXINPUTS"):
                 changed[f"{k} (in .latexmkrc)"] = src + os.environ.get(k, "")
         for k, v in changed.items():
-            console.print(f"[dim]env {escape(k)}={escape(v)}[/dim]")
+            console.print(f"[dim]env {escape(f'{k}={v}')}[/dim]")
     cmd = ["latexmk", *(["-norc", "-r", rc_arg] if EXPLICIT_RC else [])]
     targets = [str(Path(config.src_dir) / f) for f in config.main_files]
     if missing := [t for t in targets if not (cwd / t).is_file()]:
@@ -3009,7 +3025,7 @@ def _latexdiff_build(
     try:
         trees = prepare(tmp, config, main)
         console.print(
-            f"[dim]Comparing {escape(trees.old.label)} with {escape(trees.new.label)}[/dim]"
+            f"[dim]{escape(f'Comparing {trees.old.label} with {trees.new.label}')}[/dim]"
         )
         flat: dict[str, Path] = {}
         for name, side in (("old", trees.old), ("new", trees.new)):
@@ -3286,7 +3302,7 @@ def _print_outline_report(report: pdffonts.Report, *, written: bool = True) -> N
             "mixed": "mixed glyph types; outline conversion is unsupported",
             "unknown": "unrecognized glyph drawing instructions; this does not mean bitmap",
         }.get(f.kind, f.kind)
-        console.print(f"[yellow]Left alone: {escape(f.name)} ({escape(why)})[/yellow]")
+        console.print(f"[yellow]{escape(f'Left alone: {f.name} ({why})')}[/yellow]")
     if written:
         console.print(f"[dim]Wrote {escape(str(report.output))}[/dim]")
     if report.remaining:
@@ -3392,7 +3408,7 @@ def _print_pdf_font_group(
         paths = ", ".join(_pdf_display_path(p) for p in sorted(files))
         evidence = "; ".join(sorted(reasons[kind]))
         console.print(
-            f"[dim]  Source: {label}{': ' + escape(paths) if paths else ''}. {escape(evidence)}.[/dim]"
+            f"[dim]  Source: {escape(f'{label}' + (': ' + paths if paths else '') + f'. {evidence}.')}[/dim]"
         )
 
 
@@ -3408,9 +3424,7 @@ def _check_pdf_fonts(pdfs: list[Path] | None) -> None:
             fonts = pdffonts.classify(pdf)
             origins = sources.attribute(pdf, fonts) if fonts else {}
         except Exception as e:
-            console.print(
-                f"[red]Error:[/red] cannot read {escape(str(pdf))}: {escape(str(e))}"
-            )
+            console.print(f"[red]Error:[/red] {escape(f'cannot read {pdf}: {e}')}")
             raise typer.Exit(code=1) from e
         if not fonts:
             clean += 1
@@ -3490,7 +3504,7 @@ def _outline_pdf_fonts(
             except Exception as e:
                 temporary.unlink(missing_ok=True)
                 console.print(
-                    f"[red]Error:[/red] cannot convert {escape(str(pdf))}: {escape(str(e))}"
+                    f"[red]Error:[/red] {escape(f'cannot convert {pdf}: {e}')}"
                 )
                 raise typer.Exit(code=1) from e
             if report.remaining:
@@ -3880,7 +3894,7 @@ def _doctor_tools(checks: list[tools.ToolCheck], where: str) -> bool:
     _note(title=f"Tools in {where}", content=[escape(line) for line in lines])
     broken = [c for c in checks if c.required and not c.ok]
     for c in broken:
-        console.print(f"[red]✖ {escape(c.name)} {escape(c.problem or '')}[/red]")
+        console.print(f"[red]✖ {escape(f'{c.name} {c.problem or ""}')}[/red]")
     if any(c.name == "latexmk" and not c.ok for c in checks):
         console.print("[dim]latexmk is installed by the next `texi build`.[/dim]")
     if broken and any("did not install" in (c.problem or "") for c in broken):

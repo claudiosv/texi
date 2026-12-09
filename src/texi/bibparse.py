@@ -1,8 +1,9 @@
 """Parse ``.bib`` files with the tree-sitter BibTeX grammar (latex-lsp).
 
-The grammar ships with ``tree-sitter-language-pack``. Parsing is error
-tolerant: malformed entries are reported in :attr:`BibFile.errors` and the
-rest of the file is still returned.
+The grammar comes from ``tree-sitter-language-pack``, which downloads it to
+texi's grammar cache on first use. Parsing is error tolerant: malformed
+entries are reported in :attr:`BibFile.errors` and the rest of the file is
+still returned.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tree_sitter_language_pack import get_parser
+from texi.texscan import grammar_parser
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
@@ -70,7 +71,7 @@ class BibFile:
 
 @cache
 def _parser() -> Parser:
-    return get_parser("bibtex")
+    return grammar_parser("bibtex")
 
 
 def _text(node: Node) -> str:

@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from types import ModuleType
-
     from tree_sitter import Node, Parser
+    from tree_sitter_language_pack import Pack
 
 _INCLUDE_RE = re.compile(
     r"\\(?P<cmd>usepackage|RequirePackage|documentclass|LoadClass)(?:WithOptions)?"
@@ -84,41 +84,97 @@ def cache_dir() -> Path:
 
 
 @cache
-def _pack() -> ModuleType | None:
+def _pack() -> Pack | None:
     """The language pack, set to keep its grammars in :func:`cache_dir`."""
     try:
-        import tree_sitter_language_pack as pack
-        from tree_sitter_language_pack.options import PackConfig
+        import tree_sitter_language_pack as tslp
 
-        pack.configure(PackConfig(cache_dir=str(cache_dir())))
-        return pack
+        return tslp.pack_with_config(tslp.PackConfig(cache_dir=str(cache_dir())))
     except Exception:  # not installed
         return None
 
 
+def grammar_parser(name: str) -> Parser:
+    """A parser for grammar *name*, downloading it to :func:`cache_dir` if needed.
+
+    Raises if the pack is not installed or the download fails.
+    """
+    from tree_sitter import Parser
+
+    if (pack := _pack()) is None:
+        msg = "tree-sitter-language-pack is not available"
+        raise RuntimeError(msg)
+    # ``Pack.parser`` ignores the configured cache_dir; ``Pack.language`` honours it.
+    return Parser(pack.language(name))
+
+
 @cache
 def _parser() -> Parser | None:
-    if (pack := _pack()) is None:
-        return None
     try:
-        return pack.get_parser("latex")
+        return grammar_parser("latex")
     except Exception:  # not installed, or the grammar download failed
         return None
 
 
-def is_cached() -> bool:
-    """True if the grammar is already on disk, so loading it needs no network."""
+#: Grammars texi parses with: LaTeX sources and BibTeX databases.
+GRAMMARS = ("latex", "bibtex")
+
+
+def is_cached(name: str = "latex") -> bool:
+    """True if grammar *name* is already on disk, so loading it needs no network."""
     if (pack := _pack()) is None:
         return False
     try:
-        return "latex" in pack.downloaded_languages()
+        return name in pack.downloaded_languages()
     except Exception:
         return False
 
 
-def prefetch() -> bool:
-    """Download the grammar now (while there is network); True if it is usable."""
-    return _parser() is not None
+def missing_grammars() -> list[str]:
+    """The :data:`GRAMMARS` not yet on disk."""
+    return [name for name in GRAMMARS if not is_cached(name)]
+
+
+#: A pack version's cache directory, e.g. ``v2.1.0``.
+_VERSION_DIR = re.compile(r"v\d+(?:\.\d+)*")
+
+
+def prune_old_versions() -> list[Path]:
+    """Delete the grammar caches of other pack versions; return the removed dirs.
+
+    The pack keeps each version in its own ``v<version>`` directory and never
+    removes the old ones, so every upgrade would leave about 30 MB behind.
+    """
+    if (pack := _pack()) is None:
+        return []
+    try:
+        current = Path(pack.cache_dir()).parent  # .../v<version>/libs -> v<version>
+    except Exception:
+        return []
+    if not _VERSION_DIR.fullmatch(current.name):
+        return []  # unexpected layout; delete nothing
+    removed = []
+    for d in current.parent.iterdir():
+        if (
+            d != current
+            and _VERSION_DIR.fullmatch(d.name)
+            and d.is_dir()
+            and not d.is_symlink()
+        ):
+            shutil.rmtree(d, ignore_errors=True)
+            removed.append(d)
+    return removed
+
+
+def prefetch(name: str = "latex") -> bool:
+    """Download grammar *name* now (while there is network); True if it is usable."""
+    if name == "latex":
+        return _parser() is not None
+    try:
+        grammar_parser(name)
+    except Exception:  # not installed, or the grammar download failed
+        return False
+    return True
 
 
 @dataclass(frozen=True)
