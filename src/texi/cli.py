@@ -3848,6 +3848,21 @@ def doctor(
         )
         raise typer.Exit(2)
     env_dir = Path.cwd() / ".texenv"
+    if not env_dir.is_dir() and shutil.which("kpsewhich") is None:
+        # Nothing to check: listing every tool as missing would only be noise.
+        if (Path.cwd() / "texproject.toml").is_file():
+            msg = (
+                "No .texenv/ here yet. Run `texi sync` to install this project's "
+                "TeX Live, then `texi doctor` again."
+            )
+        else:
+            msg = (
+                "No texi project here (no .texenv/) and no TeX Live on PATH, so "
+                "there is nothing to check. Run `texi doctor` in a project folder, "
+                "or `texi init` to start one."
+            )
+        console.print(f"[yellow]{msg}[/yellow]")
+        raise typer.Exit(1)
     tree = env_dir if env_dir.is_dir() and _standalone(env_dir) else None
     usertree = env_dir.is_dir() and tree is None
     where = (
@@ -3861,7 +3876,7 @@ def doctor(
         checks = tools.core_tools(
             engine, tree=tree, suffix="user" if usertree else "sys"
         )
-    failed = _doctor_tools(checks, where)
+    failed = _doctor_tools(checks, where, in_project=env_dir.is_dir())
     with console.status(f"Compiling a test document with {engine}…"):
         fmt = tools.check_format(engine)
     failed |= _doctor_format(engine, fmt)
@@ -3880,7 +3895,9 @@ def _shown_path(path: str | None) -> str | None:
         return path
 
 
-def _doctor_tools(checks: list[tools.ToolCheck], where: str) -> bool:
+def _doctor_tools(
+    checks: list[tools.ToolCheck], where: str, *, in_project: bool
+) -> bool:
     """Print one line per tool; True if a required one is broken."""
     lines = []
     for c in checks:
@@ -3893,9 +3910,7 @@ def _doctor_tools(checks: list[tools.ToolCheck], where: str) -> bool:
             lines.append(f"{mark} {c.name}: {c.problem}")
     _note(title=f"Tools in {where}", content=[escape(line) for line in lines])
     broken = [c for c in checks if c.required and not c.ok]
-    for c in broken:
-        console.print(f"[red]✖ {escape(f'{c.name} {c.problem or ""}')}[/red]")
-    if any(c.name == "latexmk" and not c.ok for c in checks):
+    if in_project and any(c.name == "latexmk" and not c.ok for c in checks):
         console.print("[dim]latexmk is installed by the next `texi build`.[/dim]")
     if broken and any("did not install" in (c.problem or "") for c in broken):
         console.print(

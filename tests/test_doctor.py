@@ -155,9 +155,26 @@ def test_doctor_keeps_going_and_fails_on_a_missing_tool(
     _bin(tmp_path, monkeypatch, **scripts)
     r, out = _doctor(tmp_path, monkeypatch)
     assert r.exit_code == 1
-    assert "fmtutil-sys not found (TeX Live package texlive-scripts)" in out
+    assert "✖ fmtutil-sys: not found (TeX Live package texlive-scripts)" in out
+    assert out.count("fmtutil-sys") == 1  # not repeated under the box
     assert "test document: ok" in out  # later checks still ran
     assert "biber version: 2.24" in out
+
+
+def test_doctor_without_project_or_tex_live(tmp_path, monkeypatch) -> None:
+    _bin(tmp_path, monkeypatch)  # PATH holds no TeX programs
+    r, out = _doctor(tmp_path, monkeypatch)
+    assert r.exit_code == 1
+    assert "No texi project here" in out
+    assert "Tools in" not in out
+
+
+def test_doctor_in_project_before_sync(tmp_path, monkeypatch) -> None:
+    _bin(tmp_path, monkeypatch)
+    (tmp_path / "texproject.toml").write_text("[project]\nname = 'x'\n")
+    r, out = _doctor(tmp_path, monkeypatch)
+    assert r.exit_code == 1
+    assert "Run `texi sync`" in out
 
 
 def test_doctor_fails_on_a_broken_biber_only_with_biblatex(
