@@ -12,6 +12,7 @@
 
 - **`texi doctor` outside a project.** With no `.texenv/` and no TeX Live on your PATH, `texi doctor` listed every tool as missing. It now says there is nothing to check and suggests `texi init`. In a folder with `texproject.toml` but no `.texenv/`, it suggests `texi sync`. It still exits with code 1.
 - **`texi doctor` lists each broken tool once.** Broken tools were shown in the tools box and then again below it. The note that `texi build` installs latexmk now only appears inside a project.
+- **`texi pdf-fonts outline` could lose glyphs.** When two glyph names in a Type 3 font stood for the same character, such as `A` and `A_` or `A` and `uni0041`, the converted font drew one glyph in both places. The converted fonts now map each character code straight to its glyph. Glyph names, `/Encoding` and `/ToUnicode` are unchanged, so copying text from the PDF still works.
 - **More messages that could crash on markup.** Three more messages joined separately escaped text: `--debug` command output, the Type 3 font warning, and the `texi diff` error for a missing main file. Command output that contained something like `[/` and `]` could make them fail with a `MarkupError`. A test now checks every message for this.
 
 ## 1.3.0 — 2026-12-08

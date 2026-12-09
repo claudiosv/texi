@@ -11,10 +11,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
-from fontTools.agl import toUnicode
+from fontTools.agl import UV2AGL
+from fontTools.encodings.MacRoman import MacRoman
+from fontTools.encodings.StandardEncoding import StandardEncoding
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 
 UPEM = 1000
 _REF = re.compile(r"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
@@ -428,6 +431,48 @@ def _glyph_name(raw: str) -> str:
     return re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m[1], 16)), raw) or "g"
 
 
+def _win_ansi() -> list[str]:
+    names = []
+    for code in range(256):
+        try:
+            char = bytes([code]).decode("cp1252")
+        except UnicodeDecodeError:
+            char = ""
+        names.append(UV2AGL.get(ord(char), ".notdef") if char else ".notdef")
+    return names
+
+
+_BASE_ENCODINGS = {
+    "StandardEncoding": list(StandardEncoding),
+    "MacRomanEncoding": list(MacRoman),
+    "WinAnsiEncoding": _win_ansi(),
+}
+
+
+def _encoding(doc: pymupdf.Document, xref: int) -> dict[int, str]:
+    """Character code -> glyph name, from the font's /Encoding.
+
+    A Type 3 font has no built-in encoding: codes come from /Differences, and
+    from /BaseEncoding where one is named.
+    """
+    text = _resolve(doc, xref, "Encoding")
+    codes: dict[int, str] = {}
+    if base := re.search(r"/BaseEncoding\s*/(\w+)", text) or re.fullmatch(
+        r"\s*/(\w+)\s*", text
+    ):
+        table = _BASE_ENCODINGS.get(base[1], [])
+        codes = {code: name for code, name in enumerate(table) if name != ".notdef"}
+    if diff := re.search(r"/Differences\s*\[(.*?)\]", text, re.DOTALL):
+        code = 0
+        for token in re.findall(r"/[^\s/\[\]()<>{}%]*|[+-]?\d+", diff[1]):
+            if token.startswith("/"):
+                codes[code] = _glyph_name(token[1:])
+                code += 1
+            else:
+                code = int(token)
+    return {c: n for c, n in codes.items() if 0 <= c <= 255}
+
+
 def _build_ttf(
     doc: pymupdf.Document, font: Type3Font, matrix: list[float]
 ) -> tuple[bytes, tuple[int, int, int, int]]:
@@ -449,14 +494,14 @@ def _build_ttf(
         metrics[name] = (max(0, round(width)), getattr(glyph, "xMin", 0) or 0)
     glyphs[".notdef"] = TTGlyphPen(None).glyph()
 
-    cmap: dict[int, str] = {}
-    for name in order[1:]:
-        try:
-            uni = toUnicode(name)
-        except Exception:
-            uni = ""
-        if len(uni) == 1 and ord(uni) not in cmap:
-            cmap[ord(uni)] = name
+    # A symbolic font: each character code reaches its glyph through the (3,0)
+    # and (1,0) cmaps, not through glyph name -> Unicode. That detour loses
+    # glyphs whose names map to the same character, such as "A" and "A_".
+    by_code = {
+        code: name
+        for code, name in _encoding(doc, font.xref).items()
+        if name in glyphs and name != ".notdef"
+    }
 
     boxes = [
         (g.xMin, g.yMin, g.xMax, g.yMax) for g in glyphs.values() if g.numberOfContours
@@ -469,7 +514,14 @@ def _build_ttf(
     )
     fb = FontBuilder(UPEM, isTTF=True)
     fb.setupGlyphOrder(order)
-    fb.setupCharacterMap(cmap)
+    fb.setupCharacterMap({})
+    mac = CmapSubtable.newSubtable(0)
+    mac.platformID, mac.platEncID, mac.language = 1, 0, 0
+    mac.cmap = dict(by_code)
+    win = CmapSubtable.newSubtable(4)
+    win.platformID, win.platEncID, win.language = 3, 0, 0
+    win.cmap = {0xF000 + code: name for code, name in by_code.items()}
+    fb.font["cmap"].tables = [mac, win]
     fb.setupGlyf({n: glyphs[n] for n in order})
     fb.setupHorizontalMetrics({n: metrics[n] for n in order})
     fb.setupHorizontalHeader(ascent=max(bbox[3], 1), descent=min(bbox[1], 0))
@@ -522,7 +574,7 @@ def _embed_ttf(
     ascent, descent = max(bbox[3], 1), min(bbox[1], 0)
     doc.update_object(
         desc_xref,
-        f"<</Type/FontDescriptor/FontName{base}/Flags 32"
+        f"<</Type/FontDescriptor/FontName{base}/Flags 4"
         f"/FontBBox[{bbox[0]} {bbox[1]} {bbox[2]} {bbox[3]}]/ItalicAngle 0"
         f"/Ascent {ascent}/Descent {descent}/CapHeight {ascent}/StemV 80"
         f"/FontFile2 {file_xref} 0 R>>",

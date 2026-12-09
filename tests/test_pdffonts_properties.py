@@ -156,6 +156,8 @@ pdf_glyph_names = st.text("abAB019._-+=|:!@*", min_size=1, max_size=6).filter(
 @settings(max_examples=25, deadline=None)
 @given(st.lists(pdf_glyph_names, min_size=2, max_size=2, unique=True))
 @example(["x-y", "z+w"])
+@example(["A_", "A"])  # both map to U+0041 by name; one glyph was lost
+@example(["uni0041", "A"])
 def test_outline_conversion_keeps_the_page_rendering(names: list[str]) -> None:
     def render(path: Path) -> bytes:
         with pymupdf.open(path) as doc:
