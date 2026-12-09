@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`texi doctor` reports the source grammars.** A new "Source grammars" section shows whether the LaTeX and BibTeX grammars are cached, and fetches missing ones. A missing grammar does not make doctor fail, because scans fall back to a simpler method.
+- **Grammar downloads time out.** A download stops after 120 seconds in `texi init`, `texi sync` and `texi doctor`, and after 20 seconds when a scan needs a grammar that was never fetched. A stalled network no longer hangs texi.
+- **Smaller grammar cache.** texi deletes the 27 MB grammar archive once both grammars are extracted, because they load from the extracted files.
+
+### Fixed
+
+- **`texi doctor` outside a project.** With no `.texenv/` and no TeX Live on your PATH, `texi doctor` listed every tool as missing. It now says there is nothing to check and suggests `texi init`. In a folder with `texproject.toml` but no `.texenv/`, it suggests `texi sync`. It still exits with code 1.
+- **`texi doctor` lists each broken tool once.** Broken tools were shown in the tools box and then again below it. The note that `texi build` installs latexmk now only appears inside a project.
+- **More messages that could crash on markup.** Three more messages joined separately escaped text: `--debug` command output, the Type 3 font warning, and the `texi diff` error for a missing main file. Command output that contained something like `[/` and `]` could make them fail with a `MarkupError`. A test now checks every message for this.
+
 ## 1.3.0 — 2026-12-08
 
 ### Changed

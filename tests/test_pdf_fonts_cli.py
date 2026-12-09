@@ -8,7 +8,7 @@ from test_fontsub import add_empty_font, make_font
 from test_pdffonts import BITMAP, VECTOR_A, VECTOR_B, make_pdf
 from typer.testing import CliRunner
 
-from texi import cli, pdffonts
+from texi import cli, pdf_fonts_cli, pdffonts
 from texi.config import TexProjectConfig
 
 
@@ -90,7 +90,7 @@ def test_compact_confirmation_actual_changes_only(
         assert all(p.read_bytes() == data for p, data in originals.items())
         return approve
 
-    monkeypatch.setattr(cli, "_confirm", confirm)
+    monkeypatch.setattr(pdf_fonts_cli, "_confirm", confirm)
     result = CliRunner().invoke(cli.app, ["pdf-fonts", "outline"])
     assert result.exit_code == (1 if approve else 0), result.output
     confirmation = result.output.split("Will update", 1)[1]
@@ -125,7 +125,7 @@ def test_change_during_confirmation_is_not_overwritten(
         pdf.write_bytes(b"external edit")
         return True
 
-    monkeypatch.setattr(cli, "_confirm", confirm)
+    monkeypatch.setattr(pdf_fonts_cli, "_confirm", confirm)
     result = CliRunner().invoke(cli.app, ["pdf-fonts", "outline"])
     assert result.exit_code == 1
     assert "changed during preparation" in result.output

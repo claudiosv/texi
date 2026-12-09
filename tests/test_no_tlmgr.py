@@ -12,7 +12,7 @@ import pytest
 from test_archive import REPO, _db_text, make_client
 from typer.testing import CliRunner
 
-from texi import cli, texenv, tlpdb
+from texi import cli, diagnostics, texenv, tlpdb
 
 runner = CliRunner()
 _REAL_RESOLVER_TLPDB = cli._resolver_tlpdb  # the fixtures replace it
@@ -373,13 +373,15 @@ def test_all_warnings_flag_lists_everything(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     diags = [
-        cli.Diagnostic(kind="warning", message=f"w{i}", file="main.tex", line=i + 1)
+        diagnostics.Diagnostic(
+            kind="warning", message=f"w{i}", file="main.tex", line=i + 1
+        )
         for i in range(20)
     ]
     config = cli.load_project_config(project / "texproject.toml")
-    cli._print_diagnostics(diags, config)
+    diagnostics._print_diagnostics(diags, config)
     short = capsys.readouterr().out
-    cli._print_diagnostics(diags, config, all_warnings=True)
+    diagnostics._print_diagnostics(diags, config, all_warnings=True)
     full = capsys.readouterr().out
     assert "5 more warnings" in short
     assert "--all-warnings" in short

@@ -19,7 +19,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from typer.testing import CliRunner
 
-from texi import cli
+from texi import cli, latexmkrc
 from texi.config import BuildConfig, LatexmkDirectories, TexFmtConfig, TexProjectConfig
 
 FEW = settings(max_examples=50, deadline=None)
@@ -61,13 +61,13 @@ def assigned(rc: str, target: str) -> str:
 def no_skim() -> Generator[None]:
     """Keep the rendered rc independent of the machine's installed viewers."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(cli, "_skim_app", lambda: False)
+        mp.setattr(latexmkrc, "_skim_app", lambda: False)
         yield
 
 
 def render(**tables: object) -> str:
     with no_skim():
-        return cli.render_latexmkrc(TexProjectConfig.model_validate(tables))
+        return latexmkrc.render_latexmkrc(TexProjectConfig.model_validate(tables))
 
 
 # --- Perl quoting -------------------------------------------------------------
@@ -78,7 +78,7 @@ def render(**tables: object) -> str:
 @example("'")
 @example("a\\'b")
 def test_perl_str_decodes_back(value: str) -> None:
-    quoted = cli._perl_str(value)
+    quoted = latexmkrc._perl_str(value)
     assert read_perl_literal(quoted) == (value, len(quoted))
 
 
@@ -95,13 +95,13 @@ scalar_keys = st.sampled_from([
 @given(key=scalar_keys, value=hostile)
 @example("jobname", "a\\\\'")
 def test_format_perl_value_string_decodes_back(key: str, value: str) -> None:
-    quoted = cli.format_perl_value(key, value)
+    quoted = latexmkrc.format_perl_value(key, value)
     assert read_perl_literal(quoted) == (value, len(quoted))
 
 
 @given(values=st.lists(hostile, max_size=5))
 def test_format_perl_value_list_decodes_back(values: list[str]) -> None:
-    text = cli.format_perl_value("generated_exts", values)
+    text = latexmkrc.format_perl_value("generated_exts", values)
     assert text[0] == "("
     assert text[-1] == ")"
     got: list[str] = []
@@ -117,7 +117,7 @@ def test_format_perl_value_list_decodes_back(values: list[str]) -> None:
 
 @given(value=st.one_of(st.booleans(), st.integers()))
 def test_format_perl_value_numbers(value: int) -> None:
-    assert int(cli.format_perl_value("max_repeat", value)) == value
+    assert int(latexmkrc.format_perl_value("max_repeat", value)) == value
 
 
 env_names = st.from_regex(r"TEXI_P[A-Z0-9_]{0,8}", fullmatch=True)
@@ -172,12 +172,12 @@ def test_quote_in_jobname() -> None:
 
 
 def test_trailing_backslash_in_scalar() -> None:
-    quoted = cli.format_perl_value("jobname", "a\\")
+    quoted = latexmkrc.format_perl_value("jobname", "a\\")
     assert read_perl_literal(quoted) == ("a\\", len(quoted))
 
 
 def test_quote_in_list_item() -> None:
-    text = cli.format_perl_value("generated_exts", ["a'b"])
+    text = latexmkrc.format_perl_value("generated_exts", ["a'b"])
     assert read_perl_literal(text, 1)[0] == "a'b"
 
 
@@ -240,7 +240,7 @@ def test_engine_command(
         if on
     ] + extra
     added = [f for f in wanted if f not in (base or "").split()]
-    got = cli.engine_command("pdflatex", cfg)
+    got = latexmkrc.engine_command("pdflatex", cfg)
     if not added:
         assert got == base
         return
@@ -248,11 +248,11 @@ def test_engine_command(
     exe, *rest = ((base or "").strip() or "pdflatex %O %S").split()
     assert got.split() == [exe, *added, *rest]
     again = cfg.model_copy(update={"pdflatex": got})
-    assert cli.engine_command("pdflatex", again) == got
+    assert latexmkrc.engine_command("pdflatex", again) == got
 
 
 def test_engine_command_leading_space() -> None:
-    got = cli.engine_command("pdflatex", BuildConfig(pdflatex=" pdflatex %O %S"))
+    got = latexmkrc.engine_command("pdflatex", BuildConfig(pdflatex=" pdflatex %O %S"))
     assert got is not None
     assert got.split()[0] == "pdflatex"
 
@@ -267,7 +267,7 @@ def test_engine_command_quoted_program(program: str, lead: str, rest: str) -> No
     cfg = BuildConfig(
         pdflatex=f"{lead}{program} {rest}", synctex=False, file_line_error=False
     ).model_copy(update={"shell_escape": True})
-    got = cli.engine_command("pdflatex", cfg)
+    got = latexmkrc.engine_command("pdflatex", cfg)
     if "-shell-escape" in rest.split():
         return
     assert got == f"{program} -shell-escape {rest}".rstrip()

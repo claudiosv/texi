@@ -1,8 +1,5 @@
 import contextlib
 import dataclasses
-import functools
-import getpass
-import hashlib
 import json
 import os
 import re
@@ -12,7 +9,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 import tomllib
 from collections.abc import Callable, Iterable
@@ -21,7 +17,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
-import inflect
 import typer
 from pydantic import ValidationError
 from rich.filesize import decimal
@@ -33,17 +28,13 @@ from typer.core import TyperCommand
 
 from texi import (
     archive,
-    bibhints,
-    bibparse,
+    cli_common,
     deptree,
-    fontsub,
     gitdiff,
     latexmk_files,
-    logparse_bib,
     lsr,
-    pdffont_sources,
+    maintenance_cli,
     pdffonts,
-    runaway,
     texenv,
     texfmt,
     texscan,
@@ -52,8 +43,21 @@ from texi import (
 )
 from texi import tlpdb as tlpdb_mod
 from texi import unused as unused_mod
+from texi.cli_common import (
+    DebugOpt,
+    _confirm,
+    _debug_cmd,
+    _inflect_engine,
+    _note,
+    _pdf_path,
+    _peek_project,
+    _prefetch_grammar,
+    _select,
+    _source_files,
+    _standalone,
+    load_project_config,
+)
 from texi.config import (
-    BuildConfig,
     GoMode,
     ProjectConfig,
     TexFmtConfig,
@@ -61,18 +65,17 @@ from texi.config import (
     Verbosity,
 )
 from texi.ctan import CtanClient
-from texi.logparse import (
-    Diagnostic,
-    dedupe,
-    guess_lines,
-    missing_package,
-    parse_blg,
-    parse_latexmk,
-    parse_tex_log,
+from texi.diagnostics import _RUN_RE, _location, _print_diagnostics, _report
+from texi.latexmkrc import (
+    BIBTEX_LINE_LIMIT,
+    MAX_PRINT_LINE,
+    _skim_app,
+    render_latexmkrc,
 )
 from texi.logparse_texfmt import parse_texfmt
-from texi.pyclack.core import Option, ShimmerProgress, is_cancel
-from texi.pyclack.prompts import confirm, intro, note, outro, select
+from texi.pdf_fonts_cli import pdf_fonts_app
+from texi.pyclack.core import ShimmerProgress
+from texi.pyclack.prompts import intro, outro
 from texi.pyclack.utils.console import console
 
 if TYPE_CHECKING:
@@ -93,66 +96,13 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=True,
 )
-pdf_fonts_app = typer.Typer(
-    help="Check PDF font sources, convert outlines, or substitute fonts.",
-    no_args_is_help=True,
-)
 app.add_typer(pdf_fonts_app, name="pdf-fonts", rich_help_panel="Build")
-
-DEBUG = False
-
-
-def _set_debug(value: bool) -> None:
-    global DEBUG
-    DEBUG = DEBUG or value
-
-
-# Accepted both before the command (`texi --debug sync`) and after it.
-DebugOpt = Annotated[
-    bool,
-    typer.Option(
-        "--debug",
-        callback=_set_debug,
-        is_eager=True,
-        help="Show every external command texi runs, along with its output.",
-    ),
-]
 
 
 @app.callback()
-def main(debug: DebugOpt = False) -> None:
+def main(_debug: DebugOpt = False) -> None:
     """LaTeX project workspace manager."""
     _activate_env(Path.cwd() / ".texenv")
-
-
-def _debug_cmd(cmd: list[str], out: Console | None = None) -> None:
-    if DEBUG:
-        (out or console).print(f"[dim]$ {escape(' '.join(map(str, cmd)))}[/dim]")
-
-
-def _note(title: str, content: list[str]) -> None:
-    """Pyclack note, with lines wrapped so the box fits the terminal."""
-    width = max(20, console.width - 8)
-    lines = [w for line in content for w in textwrap.wrap(line, width) or [""]]
-    note(lines, title)
-
-
-def _confirm(message: str, *, default: bool = False) -> bool:
-    answer = confirm(message, initial_value=default)
-    return not is_cancel(answer) and bool(answer)
-
-
-def _select(
-    message: str, choices: list[str], descriptions: dict[str, str] | None = None
-) -> str | None:
-    """Pick one of `choices`; `descriptions` are shown next to the names."""
-    descriptions = descriptions or {}
-    options = [
-        Option(c, f"{c} - {descriptions[c]}" if descriptions.get(c) else c)
-        for c in choices
-    ]
-    answer = select(message, options)
-    return None if is_cancel(answer) else answer
 
 
 def _texenv_vars(env_dir: Path) -> dict[str, str]:
@@ -181,23 +131,9 @@ def _updmap_local(env_dir: Path) -> None:
     _debug_cmd(cmd)
     # updmap-user exits non-zero on harmless warnings; the maps are still written
     result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-    if DEBUG:
+    if cli_common.DEBUG:
         console.print(f"[dim]{escape(result.stdout + result.stderr)}[/dim]")
     console.print("[green]✔ Font maps updated[/green]")
-
-
-def _run(cmd: list[str]) -> subprocess.CompletedProcess:
-    """Run a command, echoing it and its stdout/stderr under --debug."""
-    _debug_cmd(cmd)
-    result = subprocess.run(
-        cmd, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL
-    )
-    if DEBUG:
-        console.print(
-            f"[dim]exit {result.returncode}\n--- stdout ---\n{escape(result.stdout)}"
-            f"--- stderr ---\n{escape(result.stderr)}[/dim]"
-        )
-    return result
 
 
 # Pass the generated .latexmkrc to latexmk via `-norc -r` so it is read exactly once.
@@ -208,294 +144,11 @@ PIPE_RC_SUPPORTED = sys.platform != "win32"
 PROJECT_REPOSITORY: str | None = None  # set from [project] repository
 
 
-def _peek_project() -> ProjectConfig | None:
-    """The cwd's [project] table if texproject.toml is readable; None otherwise (no errors)."""
-    path = Path.cwd() / "texproject.toml"
-    try:
-        return TexProjectConfig(
-            **tomllib.loads(path.read_text(encoding="utf-8"))
-        ).project
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError:
-        return None
-
-
 latexmk_path = shutil.which("latexmk")
 texfmt_path = shutil.which("tex-fmt")
 
 
-@functools.cache
-def _inflect_engine() -> inflect.engine:
-    return inflect.engine()
-
-
 # --- Core Logic ---
-
-
-def load_project_config(config_path: Path) -> TexProjectConfig:
-    """Loads, parses, and validates the texproject.toml file."""
-    if not config_path.exists():
-        console.print(
-            f"[red]Error:[/red] Configuration file '{config_path.name}' not found."
-        )
-        raise typer.Exit(code=1)
-
-    try:
-        raw_data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        return TexProjectConfig(**raw_data)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        console.print(f"[red]TOML Parsing Error:[/red] {escape(str(e))}")
-        raise typer.Exit(code=1) from e
-    except ValidationError as e:
-        console.print("[red]Configuration Validation Error:[/red]")
-        console.print(e)
-        raise typer.Exit(code=1) from e
-
-
-def format_perl_value(key: str, value: str | int | bool | list[str]) -> str:
-    """Formats Python types back to Perl latexmkrc syntax."""
-    if isinstance(value, bool):
-        return "1" if value else "0"
-
-    if isinstance(value, list):
-        perl_array = ", ".join(_perl_str(v) for v in value)
-        return f"({perl_array})"
-
-    if isinstance(value, str):
-        # Specific enum mappings
-        pdf_modes: dict[str, str] = {
-            "off": "0",
-            "pdflatex": "1",
-            "ps2pdf": "2",
-            "dvi2pdf": "3",
-            "lualatex": "4",
-            "xelatex": "5",
-        }
-        bibtex_modes: dict[str, str] = {
-            "never": "0",
-            "bib_exists": "1",
-            "even_without_bib": "1.5",
-            "always": "2",
-        }
-
-        go_modes: dict[str, str] = {
-            "rebuild": "0",
-            "full-rebuild": "1",
-            "clean": "2",
-            "force-main": "3",
-        }
-        subdirs: dict[str, str] = {"none": "0", "aux": "1", "all": "2"}
-        update_methods: dict[str, str] = {
-            "auto": "0",
-            "manual": "1",
-            "signal": "2",
-            "none": "3",
-            "command": "4",
-        }
-
-        if key == "allow_subdir_creation" and value in subdirs:
-            return subdirs[value]
-        if key == "go_mode" and value in go_modes:
-            return go_modes[value]
-        if key.endswith("_update_method") and value in update_methods:
-            return update_methods[value]
-        if key == "pdf_mode" and value in pdf_modes:
-            return pdf_modes[value]
-        if key == "bibtex_use" and value in bibtex_modes:
-            return bibtex_modes[value]
-
-        return _perl_str(value)
-
-    return str(value)
-
-
-def inject_pdf_primitives(engine_cmd: str) -> str:
-    """Wraps a pdflatex command so pdfTeX primitives run before the source is read."""
-    primitives = (
-        r"\pdfminorversion=5\pdfcompresslevel=9\pdfobjcompresslevel=3\input{%S}"
-    )
-    quoted = f'"{primitives}"'
-    if "%S" in engine_cmd:
-        return engine_cmd.replace("%S", quoted)
-    return f"{engine_cmd} {quoted}"
-
-
-_ENGINES = ("pdflatex", "lualatex", "xelatex", "latex")
-_NOT_LATEXMK = {
-    "synctex",
-    "shell_escape",
-    "file_line_error",
-    "extra_args",
-    "env",
-    "bib_dirs",
-    "tex_inputs",
-    "check_type3",
-    "write_latexmkrc",
-}
-
-
-def engine_command(name: str, cfg: BuildConfig) -> str | None:
-    """The latexmk command for a TeX engine, with synctex/shell-escape/extra args added."""
-    base = getattr(cfg, name)
-    flags = ["-synctex=1"] if cfg.synctex else []
-    flags += ["-shell-escape"] if cfg.shell_escape else []
-    flags += ["-file-line-error"] if cfg.file_line_error else []
-    flags += cfg.extra_args
-    flags = [f for f in flags if f not in (base or "").split()]
-    if not flags:
-        return base
-    command = base if base and base.strip() else f"{name} %O %S"
-    # the program is the first word, which may be quoted ("/a b/pdflatex")
-    first_word = r'^\s*((?:"[^"]*"|\S)+)\s*(.*)'
-    exe, rest = re.findall(first_word, command, re.DOTALL)[0]
-    return f"{exe} {' '.join(flags)} {rest}".rstrip()
-
-
-def _perl_str(value: str) -> str:
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def _perl_dq(value: str) -> str:
-    """`value` escaped for use inside a Perl "..." string."""
-    return re.sub(r'([\\"$@])', r"\\\1", value)
-
-
-def _search_path(dirs: list[str]) -> str:
-    """BIBINPUTS/TEXINPUTS value: each dir searched recursively, then the defaults."""
-    parts = [
-        _perl_dq(d) if Path(d).is_absolute() else f"$root/{_perl_dq(d.strip('/'))}"
-        for d in dirs
-    ]
-    return ":".join(f"{p}//" for p in parts) + ":"
-
-
-def _skim_app() -> bool:
-    return any(
-        (base / "Skim.app").is_dir()
-        for base in (Path("/Applications"), Path.home() / "Applications")
-    )
-
-
-# TeX's max_print_line. BibTeX's line buffer (buf_size) is 20000, so anything
-# above 19999 can overflow it when TeX output is read back.
-MAX_PRINT_LINE = 19999
-BIBTEX_LINE_LIMIT = 19999
-
-
-def render_latexmkrc(config: TexProjectConfig) -> str:
-    """Renders the latexmkrc text from the validated Pydantic model."""
-    rc_lines: list[str] = ["# Auto-generated by texi.", "# Do not edit manually.", ""]
-
-    # mode='json' ensures all enums are reduced to their primitive values
-    settings = config.build.model_dump(mode="json")
-    settings["jobname"] = config.set_jobname
-    if (
-        sys.platform == "darwin"
-        and settings.get("pdf_previewer") is None
-        and _skim_app()
-    ):
-        # Skim reloads the PDF by itself when it changes
-        settings["pdf_previewer"] = "open -a Skim %O %S"
-        if settings.get("pdf_update_method") is None:
-            settings["pdf_update_method"] = "auto"
-
-    in_subdir = config.src_dir not in {"", "."}
-    rc_lines += [
-        "use Cwd qw(abs_path);",
-        "use File::Basename qw(dirname);",
-        "my $root = dirname(abs_path(__FILE__));  # project root, wherever latexmk runs",
-        'if (-d "$root/.texenv") {',
-        # not glob(): it splits a path at spaces and reads brackets as wildcards
-        '  my ($bin) = map { "$root/.texenv/bin/$_" } sort grep { !/^\\./ }',
-        '    do { my $dh; opendir($dh, "$root/.texenv/bin") ? readdir($dh) : () };'
-        "  # standalone tree",
-        "  if ($bin) {",
-        "    # only .texenv/ is on TeX's search path",
-        f"    delete @ENV{{qw({' '.join(texenv.SCRUBBED)})}};",
-        '    my $t = "$root/.texenv";',
-        "    $ENV{TEXMFROOT} = $t;",
-        '    $ENV{TEXMFDIST} = "$t/texmf-dist";',
-        '    $ENV{TEXMFLOCAL} = "$t/texmf-local";',
-        '    $ENV{TEXMFHOME} = "$t/texmf-home";',
-        '    $ENV{TEXMFVAR} = $ENV{TEXMFSYSVAR} = "$t/texmf-var";',
-        '    $ENV{TEXMFCONFIG} = $ENV{TEXMFSYSCONFIG} = "$t/texmf-config";',
-        '    $ENV{TEXMFCNF} = "$t/texmf-dist/web2c";',
-        # an empty PATH entry would mean the current directory
-        '    $ENV{PATH} = $ENV{PATH} ? "$bin:$ENV{PATH}" : $bin;',
-        "  } else {  # usertree over the system TeX Live",
-        '    $ENV{TEXMFHOME} = "$root/.texenv";',
-        '    $ENV{TEXMFVAR} = "$root/.texenv/texmf-var";  # font maps from updmap-user',
-        '    $ENV{TEXMFCONFIG} = "$root/.texenv/texmf-config";',
-        "  }",
-        "}",
-        f"$ENV{{max_print_line}} = {MAX_PRINT_LINE};  # avoid line wrapping in logs",
-        f"$log_wrap = {MAX_PRINT_LINE};  # latexmk's own idea of the wrap width",
-        '$ENV{error_line} = "254";  # longest allowed, so error context is not cut',
-        '$ENV{half_error_line} = "238";',
-    ]
-    # latexmk -cd moves into src_dir, so anchor build dirs and TeX/BibTeX search
-    # paths at the project root.
-    src = [config.src_dir] if in_subdir else []
-    for var, dirs in (
-        ("BIBINPUTS", src + config.build.bib_dirs),
-        ("TEXINPUTS", src + config.build.tex_inputs),
-    ):
-        if dirs:
-            rc_lines.append(
-                f"$ENV{{{var}}} = \"{_search_path(dirs)}\" . ($ENV{{{var}}} // '');"
-            )
-    for k, v in config.build.env.items():
-        # Perl quotes a bareword hash key itself; anything else needs quotes
-        key = k if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) else _perl_str(k)
-        rc_lines.append(f"$ENV{{{key}}} = {_perl_str(v)};")
-    rc_lines.append("")
-
-    rc_lines.append("# --- Build ---")
-    rc_lines.append("$rc_report = 0;  # don't list the rc files read")
-    for key, value in settings.items():
-        if key == "optimize_pdf" or key in _NOT_LATEXMK or key in _ENGINES:
-            continue
-        if value is None:
-            continue
-        if isinstance(value, list) and not value:
-            continue
-        if (
-            in_subdir
-            and key in {"out_dir", "aux_dir", "out2_dir"}
-            and not Path(value).is_absolute()
-        ):
-            rc_lines.append(f'${key} = "$root/{_perl_dq(value)}";')
-            continue
-        if key == "default_files":
-            continue  # emitted below, relative to the project root
-        if key in {"clean_ext", "clean_full_ext"}:
-            words = " ".join(value)  # space-separated string
-            rc_lines.append(f"${key} = {_perl_str(words)};")
-            continue
-
-        perl_val = format_perl_value(key, value)
-        prefix = "@" if isinstance(value, list) else "$"
-        rc_lines.append(f"{prefix}{key} = {perl_val};")
-    targets = [str(Path(config.src_dir) / f) for f in config.main_files]
-    if in_subdir:
-        rc_lines.append("$do_cd = 1;  # run in src_dir; paths below are from the root")
-    rc_lines.append(f"@default_files = ({', '.join(_perl_str(t) for t in targets)});")
-    rc_lines.append("")
-
-    commands = {n: engine_command(n, config.build) for n in _ENGINES}
-    if config.build.optimize_pdf:
-        commands["pdflatex"] = inject_pdf_primitives(
-            commands["pdflatex"] or "pdflatex %O %S"
-        )
-    rc_lines.append("# --- TeX engine commands ---")
-    rc_lines += [f"${n} = {_perl_str(c)};" for n, c in commands.items() if c]
-    rc_lines.append("")
-
-    return "\n".join(rc_lines) + "\n"
-
-
-def generate_latexmkrc(config: TexProjectConfig, rc_path: Path) -> None:
-    """Writes the generated .latexmkrc to rc_path."""
-    rc_path.write_text(render_latexmkrc(config), encoding="utf-8")
 
 
 def sty_cache_path() -> Path:
@@ -594,7 +247,7 @@ def _resolver_tlpdb(
     except tlpdb_mod.TlpdbVerifyError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
     except (tlpdb_mod.TlpdbError, OSError, sqlite3.Error) as e:
-        if DEBUG:
+        if cli_common.DEBUG:
             console.print(f"[dim]tlpdb index unavailable: {escape(str(e))}[/dim]")
     old = _tlpdb_memo
     if isinstance(old, tlpdb_mod.Tlpdb) and old is not db:
@@ -717,7 +370,7 @@ def find_bundle_for_sty(
         except sqlite3.Error:
             found = []
         if found:
-            if DEBUG:
+            if cli_common.DEBUG:
                 console.print(f"[dim]{escape(sty_name)}: found in tlpdb index[/dim]")
             if cache is not None:
                 cache[sty_name] = found
@@ -732,58 +385,12 @@ def find_bundle_for_sty(
         if ctan:
             exact = [b for b in bundles if b in ctan]
             bundles = exact or ([] if bundles else ctan) or bundles
-    if DEBUG:
+    if cli_common.DEBUG:
         console.print(f"[dim]{escape(sty_name)}: CTAN fallback[/dim]")
     answered = settled or ctan is not None  # an unanswered CTAN query is not remembered
     if cache is not None and answered and (bundles or consulted):
         cache[sty_name] = bundles
     return bundles
-
-
-_SKIP_DIR_NAMES = {"build", ".texenv"}
-_SCAN_SUFFIXES = {".tex", ".cls", ".sty", ".bbx", ".cbx", ".def", ".ltx"}
-
-
-def _prefetch_grammar() -> None:
-    """Fetch the LaTeX and BibTeX grammars once, from a command that needs the network anyway.
-
-    Later scans (``texi build``'s hints, ``texi unused``) then work offline. Once
-    all grammars are on disk, caches left by other pack versions are deleted.
-    """
-    labels = {"latex": "LaTeX", "bibtex": "BibTeX"}
-    failed: set[str] = set()
-    if missing := texscan.missing_grammars():
-        with console.status("") as status:
-            for name in missing:
-                status.update(f"Fetching the {labels[name]} grammar (once)…")
-                if not texscan.prefetch(name):
-                    failed.add(name)
-    if not failed:
-        texscan.prune_old_versions()
-    if "bibtex" in failed:
-        console.print(
-            "[yellow]Could not fetch the BibTeX grammar; build errors from bibtex "
-            "and biber get no .bib hints until it downloads.[/yellow]"
-        )
-    if "latex" in failed:
-        console.print(
-            "[yellow]Could not fetch the LaTeX grammar; falling back to a plainer "
-            "source scan that also counts commented-out \\usepackage lines.[/yellow]"
-        )
-
-
-def _source_files(cwd: Path) -> list[Path]:
-    """TeX source files under cwd, skipping build output, .texenv and dot-dirs."""
-    return [
-        f
-        for f in cwd.rglob("*")
-        if f.suffix in _SCAN_SUFFIXES
-        and f.is_file()
-        and not any(
-            part in _SKIP_DIR_NAMES or part.startswith(".")
-            for part in f.relative_to(cwd).parts[:-1]
-        )
-    ]
 
 
 def extract_packages_from_tex(cwd: Path, files: list[Path] | None = None) -> list[str]:
@@ -905,7 +512,7 @@ def scan(
     resolve: bool = typer.Option(
         True, "--resolve/--no-resolve", help="Resolve names to TeX Live packages."
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """List packages and classes used by tex/cls/sty files in the current directory."""
     intro("texi scan")
@@ -957,7 +564,7 @@ def init(
     force: bool = typer.Option(
         False, "--force", help="Replace an existing texproject.toml."
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Creates a texproject.toml, scanning any .tex files for package dependencies."""
     intro("texi init")
@@ -1049,18 +656,6 @@ def init(
 
 
 LOCK_NAME = "texi.lock"
-
-
-def _standalone(env_dir: Path) -> bool:
-    """True if .texenv/ is a full TeX Live tree (copy/install) rather than a usertree.
-
-    A usertree can have a bin/<arch> too (cloned binaries); it is marked
-    `setting_usertree` in its tlpdb.
-    """
-    if texenv.is_usertree(env_dir):
-        return False
-    # a clone tree has texmf-local even before any binary package is in it
-    return texenv.env_bin(env_dir) is not None or (env_dir / "texmf-local").is_dir()
 
 
 def _usertree_packages(env_dir: Path) -> set[str]:
@@ -1235,45 +830,6 @@ def _update_lock(cwd: Path, installed: set[str], keep: list[str]) -> None:
     console.print(f"[dim]Wrote {LOCK_NAME} ({len(new)} packages)[/dim]")
 
 
-def _tl_target() -> Path | None:
-    """The TeX Live install root (e.g. /usr/local/texlive), or None if unwritable-check isn't needed.
-
-    Returns None when the tree is already writable (or can't be found).
-    """
-    root = _run(["kpsewhich", "-var-value=TEXMFROOT"]).stdout.strip()
-    if not root or os.access(Path(root) / "tlpkg", os.W_OK):
-        return None
-    return Path(root).parent  # so yearly upgrades keep working
-
-
-def _chown_tl(target: Path) -> None:
-    cmd = ["sudo", "chown", "-R", getpass.getuser(), str(target)]
-    _debug_cmd(cmd)
-    if subprocess.run(cmd, check=False).returncode != 0:
-        console.print("[red]chown failed.[/red]")
-        raise typer.Exit(code=1)
-
-
-def _needs_sudo(what: str, *, yes: bool = False) -> bool:
-    """Decide how to run a system TeX Live tool: True = prefix with sudo.
-
-    Writable tree: no sudo. Otherwise offer a one-time chown (so TeX Live tools
-    never need sudo again), falling back to sudo after a confirmation.
-    """
-    if (target := _tl_target()) is None:
-        return False
-    if not yes and _confirm(
-        f"{target} is not writable, so `{what}` needs root. Run "
-        f"`sudo chown -R {getpass.getuser()} {target}` so TeX Live tools run without sudo?",
-        default=True,
-    ):
-        _chown_tl(target)
-        return False
-    if not (yes or _confirm(f"Run `sudo {what}` instead?", default=True)):
-        raise typer.Exit(1)
-    return True
-
-
 def _ensure_latexmk() -> None:
     """Install latexmk into .texenv/ from the archive store if it's not there."""
     env_dir = Path.cwd() / ".texenv"
@@ -1399,7 +955,7 @@ def sync(
         "--no-upgrade",
         help="Install only: don't fetch a newer package index or update installed packages.",
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     r"""Creates a local texmf tree and installs project dependencies.
     fieldname "\t" value
@@ -1477,7 +1033,7 @@ def _archive_install(
             prog.on_progress(label)
 
     def log(msg: str) -> None:
-        if DEBUG:
+        if cli_common.DEBUG:
             console.print(f"[dim]{escape(msg)}[/dim]")
 
     def install(index: tlpdb_mod.Tlpdb) -> archive.Result:
@@ -1753,7 +1309,7 @@ def add(
         "--sync",
         help="Afterwards, install and update all dependencies, as `texi sync` does.",
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Add packages to texproject.toml and install them into .texenv/."""
     intro("texi add")
@@ -1786,7 +1342,7 @@ def search_packages(
     names: Annotated[
         list[str], typer.Argument(help="Package or file names, e.g. acmart or binhex.")
     ],
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Resolve names exactly as `texi add` does, and list the result. Exits 1 if any name has no match."""
     lookup = _lookup_packages(list(dict.fromkeys(names)))
@@ -1829,7 +1385,7 @@ def install(
     packages: Annotated[
         list[str], typer.Argument(help="Package names to install, e.g. latexpand.")
     ],
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Install packages into .texenv/; texproject.toml stays untouched."""
     intro("texi install")
@@ -1841,273 +1397,6 @@ def install(
         _read_lock(Path.cwd() / LOCK_NAME)
     )  # keep earlier installs in texi.lock
     _sync(packages, no_upgrade=True, keep=[*locked, *config.dependencies, *packages])
-
-
-_RUN_RE = re.compile(r"Run number (\d+) of rule '([^']+)'")
-
-
-def _collect_diagnostics(
-    config: TexProjectConfig, since: float, *, stale_ok: bool = False
-) -> list[Diagnostic]:
-    """Parse this run's TeX and biber/bibtex logs from the aux dir.
-
-    Logs older than the run are skipped unless `stale_ok` (nothing was rerun, so
-    the existing logs describe the last build).
-    """
-    aux = Path.cwd() / config.build.aux_dir
-    names = (
-        [config.set_jobname]
-        if config.set_jobname
-        else [Path(f).stem for f in config.main_files]
-    )
-    diags: list[Diagnostic] = []
-    for name in names:
-        for ext, parse in (
-            (".log", parse_tex_log),
-            (
-                ".blg",
-                lambda t, n=name: parse_blg(
-                    t, "biber" if (aux / f"{n}.bcf").exists() else "bibtex"
-                ),
-            ),
-        ):
-            path = aux / f"{name}{ext}"
-            if path.is_file() and (stale_ok or path.stat().st_mtime >= since - 2):
-                diags += parse(path.read_text(encoding="utf-8", errors="replace"))
-        _resolve_biber_temp_files(diags, config, aux / f"{name}.bcf")
-    _explain_runaways(diags, config)
-    _explain_bib(diags, config)
-    return diags
-
-
-def _explain_runaways(diags: list[Diagnostic], config: TexProjectConfig) -> None:
-    r"""For "File ended while scanning use of \\x": point at where the argument starts."""
-    todo = [
-        d
-        for d in diags
-        if d.kind == "error"
-        and d.code in {"file-ended", "paragraph-ended"}
-        and runaway.runaway_text(d.stack)
-    ]
-    if not todo:
-        return
-    cwd = Path.cwd()
-    sources = {
-        str(f): f.read_text(encoding="utf-8", errors="replace")
-        for f in _source_files(cwd)
-    }
-    for d in todo:
-        found = runaway.locate(
-            runaway.runaway_text(d.stack) or "", runaway.macro_of(d.message), sources
-        )
-        if found:
-            d.file, d.line = found.file, found.line
-            d.hint = found.hint()
-
-
-def _find_project_file(name: str, config: TexProjectConfig) -> Path | None:
-    """A file named in a log: next to the project, in src_dir, or in a bib_dirs entry."""
-    cwd = Path.cwd()
-    for base in (cwd, cwd / config.src_dir, *(cwd / d for d in config.build.bib_dirs)):
-        if (found := base / name).is_file():
-            return found
-    return None
-
-
-def _resolve_biber_temp_files(
-    diags: list[Diagnostic], config: TexProjectConfig, bcf: Path
-) -> None:
-    """Point biber's `<md5>` temp-file diagnostics at the real .bib, with a hint."""
-    temp = [d for d in diags if logparse_bib.is_biber_temp_name(d.file)]
-    if not temp or not bcf.is_file():
-        return
-    sources = logparse_bib.biber_temp_sources(
-        bcf.read_text(encoding="utf-8", errors="replace")
-    )
-    for d in temp:
-        if (name := sources.get(d.file or "")) and (
-            real := _find_project_file(name, config)
-        ):
-            d.file = str(real)
-            lines = real.read_text(encoding="utf-8", errors="replace").splitlines()
-            d.hint = logparse_bib.explain_syntax(d, lines)
-
-
-def _explain_bib(diags: list[Diagnostic], config: TexProjectConfig) -> None:
-    """Add hints to bibtex/biber diagnostics that have none, using the project's .bib files."""
-    todo = [d for d in diags if d.source in {"bibtex", "biber"} and not d.hint]
-    if not todo:
-        return
-    cwd = Path.cwd()
-    dirs = [cwd, cwd / config.src_dir, *(cwd / d for d in config.build.bib_dirs)]
-    paths = {
-        p.resolve()
-        for base in dirs
-        if base.is_dir()
-        for p in base.rglob("*.bib")
-        if not any(
-            part in _SKIP_DIR_NAMES or part.startswith(".")
-            for part in p.relative_to(base).parts[:-1]
-        )
-    }
-    try:
-        bibs = {str(p): bibparse.parse_bib_file(p) for p in sorted(paths)}
-    except OSError:
-        raise
-    except Exception:  # BibTeX grammar not cached and the download failed
-        return
-    for d in todo:
-        d.hint = bibhints.explain(d, bibs)
-
-
-# Off for now: a `file://` URL cannot carry the line number, so terminals open the file at the top.
-FILE_LINKS = False
-
-
-def _file_link(d: Diagnostic, config: TexProjectConfig) -> str | None:
-    """`file://` URL of the diagnostic's file if it exists (for a clickable location)."""
-    if not FILE_LINKS or not d.file:
-        return None
-    path = Path(d.file)
-    if not path.is_absolute():
-        path = Path.cwd() / config.src_dir / path
-    return path.resolve().as_uri() if path.is_file() else None
-
-
-def _linked(text: str, url: str | None) -> str:
-    """Rich markup that makes `text` a terminal hyperlink to `url`."""
-    return f"[link={url}]{escape(text)}[/link]" if url else escape(text)
-
-
-def _location(d: Diagnostic, config: TexProjectConfig) -> str:
-    if not d.file:
-        return d.source if d.source != "tex" else ""
-    path = Path(d.file)
-    cwd = Path.cwd()
-    if not path.is_absolute():
-        path = (
-            Path(config.src_dir) / path
-        )  # the log is relative to src_dir (latexmk $do_cd)
-    else:
-        rel = Path(os.path.relpath(os.path.realpath(path), os.path.realpath(cwd)))
-        if not rel.parts or rel.parts[0] != "..":  # inside the project
-            path = rel
-    loc = os.path.normpath(path)
-    if not d.line:
-        return loc
-    lines = f"{d.line}-{d.end_line}" if d.end_line else str(d.line)
-    return f"{loc}:{'~' if d.guessed else ''}{lines}"
-
-
-def _print_diagnostics(
-    diags: list[Diagnostic], config: TexProjectConfig, all_warnings: bool = False
-) -> None:
-    errors = dedupe([d for d in diags if d.kind == "error"])
-    if len(errors) > 1:  # TeX's follow-up fatal messages say nothing new
-        errors = [
-            e
-            for e in errors
-            if not e[0].message.lstrip().startswith(("Emergency stop", "==> Fatal"))
-        ]
-    warnings = dedupe([d for d in diags if d.kind == "warning"])
-    boxes = [d for d in diags if d.kind == "box"]
-    for d, n in errors:
-        loc = _location(d, config)
-        times = f" [dim](x{n})[/dim]" if n > 1 else ""
-        console.print(
-            f"[red]✖[/red] [bold]{_linked(loc, _file_link(d, config))}[/bold]  {escape(d.message)}{times}"
-            if loc
-            else f"[red]✖[/red] {escape(d.message)}{times}"
-        )
-        if d.hint:
-            console.print(f"    [cyan]→ {escape(d.hint)}[/cyan]")
-        for c in d.context:
-            console.print(f"    [dim]{escape(c)}[/dim]")
-        if pkg := missing_package(d):
-            console.print(f"    [cyan]→ texi add {escape(pkg)}[/cyan]")
-    shown = warnings if all_warnings else warnings[:15]
-    for d, n in shown:
-        loc = _location(d, config)
-        times = f" [dim](x{n})[/dim]" if n > 1 else ""
-        console.print(
-            f"[yellow]⚠[/yellow] [bold]{_linked(loc, _file_link(d, config))}[/bold]  {escape(d.message)}{times}"
-            if loc
-            else f"[yellow]⚠[/yellow] {escape(d.message)}{times}"
-        )
-        if d.hint:
-            console.print(f"    [cyan]→ {escape(d.hint)}[/cyan]")
-        if d.source == "tex-fmt":
-            for c in d.context:
-                console.print(f"    [dim]{escape(c[:100])}[/dim]")
-    if len(warnings) > len(shown):
-        console.print(
-            f"[dim]  … and {len(warnings) - len(shown)} more warnings (--all-warnings lists them)[/dim]"
-        )
-    parts = [
-        f"{len(errors)} {plural_word('error', len(errors))}",
-        f"{len(warnings)} {plural_word('warning', len(warnings))}",
-    ]
-    shown_boxes = boxes if all_warnings else boxes[:5]
-    for d in shown_boxes:
-        loc = _location(d, config)
-        console.print(f"[dim]▫ {escape((loc + '  ' if loc else '') + d.message)}[/dim]")
-    if len(boxes) > len(shown_boxes):
-        console.print(
-            f"[dim]  … and {len(boxes) - len(shown_boxes)} more boxes "
-            "(--all-warnings lists them)[/dim]"
-        )
-    if boxes:
-        parts.append(
-            f"{len(boxes)} over/underfull {plural_word('box', len(boxes), 'boxes')}"
-        )
-    console.print(f"[dim]{', '.join(parts)}[/dim]")
-
-
-def plural_word(word: str, n: int, plural: str | None = None) -> str:
-    return word if n == 1 else (plural or word + "s")
-
-
-def _report(
-    config: TexProjectConfig,
-    since: float,
-    output: str,
-    guess: bool,
-    returncode: int | None = None,
-    all_warnings: bool = False,
-) -> bool:
-    """Print the diagnostics of one latexmk run; returns whether any error was found."""
-    # incremental and nothing changed: no rule ran, so show the last build's logs
-    stale_ok = config.build.go_mode is GoMode.REBUILD and "up-to-date" in output
-    diags = _collect_diagnostics(config, since, stale_ok=stale_ok)
-    if stale_ok:
-        console.print(
-            "[dim]Nothing changed; showing diagnostics from the last build.[/dim]"
-        )
-    if returncode is not None and not any(d.kind == "error" for d in diags):
-        # the logs hold no error: latexmk's own output may say what went wrong
-        diags += [
-            d
-            for d in parse_latexmk(output, exit_code=returncode).diagnostics
-            if d.kind == "error"
-            and not d.message.startswith(
-                "latexmk reported a failure"
-            )  # generic fallback
-        ]
-    if guess:
-        guess_lines(diags)
-    _print_diagnostics(diags, config, all_warnings)
-    if "gave an error in previous invocation" in output:
-        console.print(
-            "[yellow]latexmk skipped recompiling after an earlier failure; "
-            "rerun with --full.[/yellow]"
-        )
-    return any(d.kind == "error" for d in diags)
-
-
-def _pdf_path(config: TexProjectConfig) -> Path:
-    """Where latexmk leaves the final PDF."""
-    final_dir = config.build.out2_dir or config.build.out_dir
-    return Path.cwd() / final_dir / f"{config.jobname}.pdf"
 
 
 def _warn_type3(pdf: Path, fls_path: Path | None = None) -> None:
@@ -2125,8 +1414,12 @@ def _warn_type3(pdf: Path, fls_path: Path | None = None) -> None:
         return
     names = ", ".join(f.name for f in fonts)
     console.print(
-        f"[orange1]⚠ {len(fonts)} Type 3 font(s) in {escape(str(pdf.name))}: "
-        f"{escape(names)}. ACM does not accept Type 3 fonts.[/orange1]"
+        "[orange1]⚠ "
+        + escape(
+            f"{len(fonts)} Type 3 font(s) in {pdf.name}: {names}. "
+            "ACM does not accept Type 3 fonts."
+        )
+        + "[/orange1]"
     )
     if fls_path is not None:
         try:
@@ -2292,9 +1585,9 @@ def _run_latexmk(
     else:
         rc_input = rc_text
         rc_arg = "/dev/stdin"
-        if DEBUG:
+        if cli_common.DEBUG:
             console.print("[dim]Piping generated latexmkrc to latexmk[/dim]")
-    if DEBUG:
+    if cli_common.DEBUG:
         console.print("[dim]--- generated latexmkrc ---[/dim]")
         console.print(
             rc_text.rstrip("\n"), markup=False, highlight=False, soft_wrap=True
@@ -2317,7 +1610,7 @@ def _run_latexmk(
         env["max_print_line"] = str(MAX_PRINT_LINE)  # Avoid line wrapping in logs
         env["error_line"] = "254"  # longest allowed, keeps error context whole
         env["half_error_line"] = "238"
-        if DEBUG:
+        if cli_common.DEBUG:
             console.print("[dim]Using local .texenv for compilation[/dim]")
     else:
         console.print(
@@ -2333,7 +1626,7 @@ def _run_latexmk(
             "[red]latexmk not found in .texenv/. Run `texi sync` to install it.[/red]"
         )
         raise typer.Exit(code=1)
-    if DEBUG:
+    if cli_common.DEBUG:
         console.print(f"[dim]latexmk: {escape(str(shutil.which('latexmk')))}[/dim]")
         changed = {k: v for k, v in env.items() if os.environ.get(k) != v}
         if config.src_dir not in {"", "."}:  # set by the generated .latexmkrc
@@ -2504,7 +1797,7 @@ def build(
     guess: GuessOpt = False,
     all_warnings: AllWarningsOpt = False,
     rm_pdf: RmPdfOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Generate .latexmkrc and compile the project."""
     intro("texi build")
@@ -2591,7 +1884,7 @@ def fmt(
         "--raw",
         help="Print tex-fmt's output as is, without parsing it. --debug does the same.",
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Format .tex files with tex-fmt, using settings from [tex-fmt] in texproject.toml."""
     levels: list[Verbosity] = [
@@ -2662,10 +1955,10 @@ def fmt(
         stderr=subprocess.DEVNULL
         if quiet
         else None
-        if (raw or DEBUG)
+        if (raw or cli_common.DEBUG)
         else subprocess.PIPE,
     )
-    if not quiet and not (raw or DEBUG):
+    if not quiet and not (raw or cli_common.DEBUG):
         diags = parse_texfmt(
             run.stderr or "", formatted=not check
         )  # the file changed unless --check
@@ -2675,7 +1968,7 @@ def fmt(
         for d in diags:
             if d.kind == "info":
                 loc = _location(d, config)
-                where = f"{_linked(loc, _file_link(d, config))}  " if loc else ""
+                where = f"{escape(loc)}  " if loc else ""
                 console.print(f"[dim]· {where}{escape(d.message)}[/dim]")
                 for c in d.context:
                     console.print(f"    [dim]{escape(c[:100])}[/dim]")
@@ -2720,7 +2013,7 @@ def export(
             help="markdown or html (pandoc), tex4ht (make4ht), latexml (latexmlc), expand (latexpand)."
         ),
     ],
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Export every file in `targets` to Markdown/HTML via pandoc, TeX4ht (make4ht) or LaTeXML, or expand it with latexpand."""
     intro(f"texi export {fmt.value}")
@@ -2820,7 +2113,7 @@ def clean(
     all_files: bool = typer.Option(
         False, "--all", help="Also delete the PDF and other final outputs (latexmk -C)."
     ),
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Delete generated files with latexmk."""
     intro("texi clean")
@@ -2840,7 +2133,7 @@ def preview(
     guess: GuessOpt = False,
     all_warnings: AllWarningsOpt = False,
     rm_pdf: RmPdfOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Build, open the viewer, and rebuild on every change (latexmk -pvc). Ctrl-C to stop."""
     intro("texi preview")
@@ -3031,8 +2324,8 @@ def _latexdiff_build(
         for name, side in (("old", trees.old), ("new", trees.new)):
             if not (side.src / side.main).is_file():
                 console.print(
-                    f"[red]Error:[/red] {escape(side.main)} does not exist in "
-                    f"{escape(side.label)}."
+                    "[red]Error:[/red] "
+                    + escape(f"{side.main} does not exist in {side.label}.")
                 )
                 raise typer.Exit(code=1)
             # one file per side, with every \input inlined, so latexdiff sees it all
@@ -3152,7 +2445,7 @@ def diff(
     strict: StrictOpt = False,
     silent: SilentOpt = False,
     raw: RawOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Diff an older version of the document (a file or a directory) against a newer one."""
     intro("texi diff")
@@ -3217,7 +2510,7 @@ def git_diff(
     strict: StrictOpt = False,
     silent: SilentOpt = False,
     raw: RawOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Diff two revisions (or a revision and the working tree) with latexdiff and compile the result."""
     intro("texi git-diff")
@@ -3262,400 +2555,6 @@ def git_diff(
         silent=silent,
         raw=raw,
     )
-
-
-def _print_type3_report(fonts: list[pdffonts.Type3Font]) -> None:
-    for f in fonts:
-        pages = ", ".join(map(str, f.pages[:15])) + (" …" if len(f.pages) > 15 else "")
-        extra = f"; {f.origin}" if f.origin else ""
-        if f.kind == "empty" and not f.glyph_kinds:
-            extra += "; empty glyph dictionary (no glyph programs)"
-        if f.kind == "unknown":
-            extra += "; unrecognized drawing instructions, not classified as bitmap"
-        if f.glyph_kinds:
-            counts = {
-                k: list(f.glyph_kinds.values()).count(k)
-                for k in sorted(set(f.glyph_kinds.values()))
-            }
-            extra += "; glyphs: " + ", ".join(f"{n} {k}" for k, n in counts.items())
-        console.print(
-            f"[orange1]•[/orange1] [bold]{escape(f.name)}[/bold]  "
-            f"{f.kind or 'unclassified'}{escape(extra)}  [dim](pages {pages})[/dim]"
-        )
-
-
-def _print_outline_report(report: pdffonts.Report, *, written: bool = True) -> None:
-    if report.converted:
-        console.print(
-            f"[green]✔ Converted {len(report.converted)} vector font(s) to TrueType: "
-            f"{escape(', '.join(f.name for f in report.converted))}[/green]"
-        )
-    for f in report.removed:
-        console.print(
-            f"[green]✔ Removed unused empty font resource: {escape(f.name)}[/green]"
-        )
-    for f in report.skipped:
-        why = report.errors.get(f.xref) or {
-            "bitmap": "contains raster glyphs; outline conversion is unsupported",
-            "stroked": "contains stroked paths; outline conversion is unsupported",
-            "empty": "only empty glyphs; no outlines to convert",
-            "mixed": "mixed glyph types; outline conversion is unsupported",
-            "unknown": "unrecognized glyph drawing instructions; this does not mean bitmap",
-        }.get(f.kind, f.kind)
-        console.print(f"[yellow]{escape(f'Left alone: {f.name} ({why})')}[/yellow]")
-    if written:
-        console.print(f"[dim]Wrote {escape(str(report.output))}[/dim]")
-    if report.remaining:
-        console.print(f"[red]✖ {len(report.remaining)} Type 3 font(s) remain:[/red]")
-        _print_type3_report(report.remaining)
-
-
-PdfFontPaths = Annotated[
-    list[Path] | None,
-    typer.Argument(help="PDFs to inspect. Default: the build recorder's PDF inputs."),
-]
-
-
-def _font_build_inputs(required: bool = False) -> pdffont_sources.BuildInputs | None:
-    project = Path.cwd()
-    if not required and not (project / "texproject.toml").is_file():
-        return None
-    config = load_project_config(project / "texproject.toml")
-    try:
-        return pdffont_sources.BuildInputs.read(
-            project / config.build.aux_dir / f"{config.jobname}.fls",
-            _pdf_path(config),
-            project,
-        )
-    except OSError as e:
-        if required:
-            console.print(
-                f"[red]Error:[/red] cannot read build recorder: {escape(str(e))}"
-            )
-            raise typer.Exit(code=1) from e
-        return None
-
-
-def _pdf_font_paths(
-    pdfs: list[Path] | None,
-    *,
-    include_built: bool = False,
-) -> tuple[list[Path], pdffont_sources.BuildInputs | None]:
-    build = _font_build_inputs(required=not pdfs)
-    if not pdfs:
-        assert build is not None
-        pdfs = build.pdfs
-        if include_built and build.pdf.is_file():
-            pdfs = [build.pdf, *pdfs]
-    paths = list(dict.fromkeys(p.resolve() for p in pdfs))
-    if not paths:
-        console.print("[yellow]No PDF inputs recorded in the build.[/yellow]")
-    for pdf in paths:
-        if not pdf.is_file():
-            console.print(f"[red]Error:[/red] PDF not found: {escape(str(pdf))}")
-            raise typer.Exit(code=1)
-    return paths, build
-
-
-def _pdf_display_path(path: Path) -> str:
-    return str(
-        path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path
-    )
-
-
-def _print_pdf_font_group(
-    name: str,
-    occurrences: list[tuple[Path, pdffonts.Type3Font, pdffont_sources.Source]],
-) -> None:
-    kinds = sorted({font.kind or "unclassified" for _, font, _ in occurrences})
-    glyphs: dict[str, set[str]] = {}
-    locations: dict[Path, set[int]] = {}
-    source_files: dict[str, set[Path]] = {}
-    reasons: dict[str, set[str]] = {}
-    for pdf, font, source in occurrences:
-        locations.setdefault(pdf, set()).update(font.pages)
-        for glyph, kind in font.glyph_kinds.items():
-            glyphs.setdefault(kind, set()).add(glyph)
-        if source.kind != "empty" and (source.kind != "unknown" or source.files):
-            source_files.setdefault(source.kind, set()).update(source.files)
-            reasons.setdefault(source.kind, set()).add(source.reason)
-    description = ", ".join(kinds)
-    if glyphs:
-        description += "; glyphs: " + ", ".join(
-            f"{len(names)} {kind}" for kind, names in sorted(glyphs.items())
-        )
-    if "unknown" in kinds:
-        description += "; unrecognized drawing instructions, not classified as bitmap"
-    if "empty" in kinds and any(not font.glyph_kinds for _, font, _ in occurrences):
-        description += "; empty glyph dictionary (no glyph programs)"
-    console.print(
-        f"[orange1]•[/orange1] [bold]{escape(name)}[/bold]  {escape(description)}"
-    )
-    found_in = []
-    for pdf, pages in locations.items():
-        label = "page" if len(pages) == 1 else "pages"
-        found_in.append(
-            f"{_pdf_display_path(pdf)} ({label} {', '.join(map(str, sorted(pages)))})"
-        )
-    console.print(f"  {escape(', '.join(found_in))}")
-    for kind, files in source_files.items():
-        label = {
-            "native": "native TeX font",
-            "included": "included PDF",
-            "empty": "empty resource",
-            "unknown": "possible included PDF",
-        }[kind]
-        paths = ", ".join(_pdf_display_path(p) for p in sorted(files))
-        evidence = "; ".join(sorted(reasons[kind]))
-        console.print(
-            f"[dim]  Source: {escape(f'{label}' + (': ' + paths if paths else '') + f'. {evidence}.')}[/dim]"
-        )
-
-
-def _check_pdf_fonts(pdfs: list[Path] | None) -> None:
-    paths, build = _pdf_font_paths(pdfs, include_built=True)
-    sources = pdffont_sources.FontSources(build)
-    groups: dict[
-        str, list[tuple[Path, pdffonts.Type3Font, pdffont_sources.Source]]
-    ] = {}
-    clean = 0
-    for pdf in paths:
-        try:
-            fonts = pdffonts.classify(pdf)
-            origins = sources.attribute(pdf, fonts) if fonts else {}
-        except Exception as e:
-            console.print(f"[red]Error:[/red] {escape(f'cannot read {pdf}: {e}')}")
-            raise typer.Exit(code=1) from e
-        if not fonts:
-            clean += 1
-            continue
-        for font in fonts:
-            name = re.sub(r"^[A-Z]{6}\+", "", font.name)
-            groups.setdefault(name, []).append((pdf, font, origins[font.xref]))
-    if groups:
-        console.print(f"[orange1]⚠ {len(groups)} Type 3 font(s):[/orange1]")
-    for name, occurrences in groups.items():
-        _print_pdf_font_group(name, occurrences)
-    if groups:
-        hints = dict.fromkeys([
-            "Run texi pdf-fonts substitute to substitute with matching scalable fonts, followed by texi pdf-fonts outline to convert vector glyphs and remove unreferenced resources.",
-            *(
-                hint
-                for occurrences in groups.values()
-                for _, font, source in occurrences
-                for hint in pdffont_sources.advice(source, font)
-            ),
-        ])
-        console.print(f"[dim]Hint: {escape(' '.join(hints))}[/dim]")
-    if clean:
-        other = " other" if groups else ""
-        plural = "s" if clean != 1 else ""
-        console.print(
-            f"[green]✔ Checked {clean}{other} PDF{plural} and found no Type 3 fonts[/green]"
-        )
-    if groups:
-        raise typer.Exit(code=1)
-
-
-def _confirm_pdf_changes(changes: list[tuple[Path, Path, str]], in_place: bool) -> bool:
-    base = Path(os.path.commonpath([str(src.parent) for src, _, _ in changes]))
-    count = len(changes)
-    console.print(
-        f"[bold]Will update {count} PDF{'s' if count != 1 else ''} in {escape(str(base))}[/bold]"
-    )
-    if in_place:
-        console.print("[dim]Backups: <filename>.bak[/dim]")
-    rows = Table.grid(padding=(0, 2))
-    for src, dst, action in changes:
-        label = str(src.relative_to(base))
-        if src != dst:
-            label += " → " + _pdf_display_path(dst)
-        rows.add_row(escape(label), escape(action))
-    console.print(rows)
-    return _confirm("Apply these changes?")
-
-
-def _outline_pdf_fonts(
-    pdfs: list[Path] | None, output: Path | None, in_place: bool
-) -> None:
-    discovered = not pdfs
-    paths, _ = _pdf_font_paths(pdfs)
-    if output is not None and len(paths) != 1:
-        raise typer.BadParameter("--output requires exactly one PDF.")
-    if output is not None:
-        in_place = False
-    staged: list[tuple[Path, Path, Path, pdffonts.Report, bytes]] = []
-    failed = False
-    try:
-        for pdf in paths:
-            target = pdf if in_place else output or pdf.with_suffix(".fixed.pdf")
-            target = target.resolve()
-            if not in_place and target == pdf:
-                raise typer.BadParameter(
-                    "Omit --output to update the input with a backup."
-                )
-            with tempfile.NamedTemporaryFile(
-                dir=target.parent, suffix=".pdf", delete=False
-            ) as temp:
-                temporary = Path(temp.name)
-            try:
-                original = hashlib.sha256(pdf.read_bytes()).digest()
-                report = pdffonts.convert_outlines(pdf, temporary)
-            except Exception as e:
-                temporary.unlink(missing_ok=True)
-                console.print(
-                    f"[red]Error:[/red] {escape(f'cannot convert {pdf}: {e}')}"
-                )
-                raise typer.Exit(code=1) from e
-            if report.remaining:
-                failed = True
-            if not report.converted and not report.removed:
-                temporary.unlink(missing_ok=True)
-                if report.remaining:
-                    console.print(
-                        f"[yellow]{escape(_pdf_display_path(pdf))}: no supported changes[/yellow]"
-                    )
-                    _print_outline_report(report, written=False)
-                continue
-            staged.append((pdf, target, temporary, report, original))
-        if discovered and staged:
-            changes = []
-            for pdf, target, _, report, _ in staged:
-                actions = []
-                glyphs = sum(len(f.glyph_kinds) for f in report.converted)
-                if report.converted:
-                    actions.append(f"{glyphs} glyphs to convert")
-                if report.removed:
-                    actions.append(f"remove {len(report.removed)} unused empty font(s)")
-                changes.append((pdf, target, "; ".join(actions)))
-            if not _confirm_pdf_changes(changes, in_place):
-                outro("Cancelled; no PDFs changed.")
-                return
-        for pdf, _, _, _, original in staged:
-            if hashlib.sha256(pdf.read_bytes()).digest() != original:
-                console.print(
-                    f"[red]Error:[/red] {escape(str(pdf))} changed during preparation; rerun the command."
-                )
-                raise typer.Exit(code=1)
-        for pdf, target, temporary, report, _ in staged:
-            if in_place:
-                shutil.copy2(pdf, pdf.with_suffix(pdf.suffix + ".bak"))
-                shutil.copymode(pdf, temporary)
-            temporary.replace(target)
-            report.output = target
-            console.print(f"[bold]{escape(_pdf_display_path(target))}[/bold]")
-            _print_outline_report(report)
-        if failed:
-            raise typer.Exit(code=1)
-        if paths:
-            outro("[green]✔ No Type 3 fonts left[/green]")
-    finally:
-        for _, _, temporary, _, _ in staged:
-            temporary.unlink(missing_ok=True)
-
-
-@pdf_fonts_app.command(
-    "check", help="Report Type 3 fonts, their build sources and appropriate fixes."
-)
-def pdf_fonts_check(pdfs: PdfFontPaths = None) -> None:
-    intro("texi pdf-fonts check")
-    _check_pdf_fonts(pdfs)
-
-
-@pdf_fonts_app.command(
-    "outline",
-    help="Convert vector glyphs and remove unused empty fonts; in-place with .bak by default.",
-)
-def pdf_fonts_outline(
-    pdfs: PdfFontPaths = None,
-    output: Annotated[
-        Path | None,
-        typer.Option("--output", "-o", help="Write a separate output (one PDF only)."),
-    ] = None,
-    in_place: Annotated[
-        bool,
-        typer.Option(
-            "--in-place/--no-in-place",
-            help="Overwrite inputs with .bak backups (default); --no-in-place writes .fixed.pdf files.",
-        ),
-    ] = True,
-) -> None:
-    intro("texi pdf-fonts outline")
-    _outline_pdf_fonts(pdfs, output, in_place)
-
-
-@pdf_fonts_app.command(
-    "substitute", help="Substitute a Type 3 font; in-place with a .bak by default."
-)
-def substitute_font(
-    pdf: Annotated[Path, typer.Argument(help="PDF to repair.")],
-    font: Annotated[
-        str,
-        typer.Argument(help="PDF font name (subset prefix optional when unambiguous)."),
-    ],
-    font_file: Annotated[
-        Path | None, typer.Option(help="Replacement TTF/OTF/TTC file.")
-    ] = None,
-    font_name: Annotated[
-        str | None,
-        typer.Option(help="Replacement full/PostScript name; default: PDF font name."),
-    ] = None,
-    output: Annotated[
-        Path | None,
-        typer.Option("--output", "-o", help="Write a separate output PDF."),
-    ] = None,
-    in_place: Annotated[
-        bool,
-        typer.Option(
-            "--in-place/--no-in-place",
-            help="Replace input with a .bak (default); --no-in-place writes .substituted.pdf.",
-        ),
-    ] = True,
-) -> None:
-    """Verify every glyph mapping and preserve PDF text advances and positions."""
-    intro("texi pdf-fonts substitute")
-    if output is not None:
-        in_place = False
-    target = output or pdf.with_suffix(".substituted.pdf")
-    if target.resolve() == pdf.resolve():
-        raise typer.BadParameter("Omit --output to update the input PDF with a backup.")
-    temporary = None
-    try:
-        matches = fontsub.matching_fonts(pdf, font)
-        face = None
-        if any(f.kind != "empty" or f.glyph_kinds for f in matches):
-            face = fontsub.find_font(font_name or font, font_file)
-            console.print(
-                f"[dim]Replacement: {escape(str(face.path))} (face {face.index})[/dim]"
-            )
-        if in_place:
-            with tempfile.NamedTemporaryFile(
-                dir=pdf.parent, suffix=".pdf", delete=False
-            ) as temp:
-                temporary = Path(temp.name)
-            target = temporary
-        count = fontsub.substitute_font(pdf, target, font, face)
-        if in_place:
-            backup = pdf.with_suffix(pdf.suffix + ".bak")
-            shutil.copy2(pdf, backup)
-            shutil.copymode(pdf, target)
-            target.replace(pdf)
-            target = pdf
-        if count:
-            console.print(
-                f"[green]✔ Verified {count} glyph(s); preserved text and positions.[/green]"
-            )
-        else:
-            console.print(
-                "[green]✔ Removed unused empty font resource; preserved text and positions.[/green]"
-            )
-        outro(f"Wrote {escape(str(target))}")
-    except Exception as e:
-        console.print(f"[red]Error:[/red] {escape(str(e))}")
-        raise typer.Exit(code=1) from e
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def _build_tree_file_icon(path: Path) -> str:
@@ -3795,7 +2694,7 @@ def info(
     refresh: Annotated[
         bool, typer.Option("--refresh", help="Ignore the cache age, check the server.")
     ] = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Basic package info, or the current texi environment without a name."""
     if package is not None:
@@ -3831,257 +2730,15 @@ def info(
     )
 
 
-@app.command(
-    help="Check that the TeX tools texi runs are there and work, and that LaTeX's format loads.",
-    rich_help_panel="TeX Live maintenance",
-)
-def doctor(
-    engine: Annotated[
-        str, typer.Option(help=f"Engine to check: {', '.join(tools.ENGINES)}.")
-    ] = "pdflatex",
-) -> None:
-    """Check the tools, the format and biber; exit 1 if something texi needs is broken."""
-    if engine not in tools.ENGINES:
-        console.print(
-            f"[red]Unknown engine {escape(engine)}; use one of "
-            f"{', '.join(tools.ENGINES)}.[/red]"
-        )
-        raise typer.Exit(2)
-    env_dir = Path.cwd() / ".texenv"
-    if not env_dir.is_dir() and shutil.which("kpsewhich") is None:
-        # Nothing to check: listing every tool as missing would only be noise.
-        if (Path.cwd() / "texproject.toml").is_file():
-            msg = (
-                "No .texenv/ here yet. Run `texi sync` to install this project's "
-                "TeX Live, then `texi doctor` again."
-            )
-        else:
-            msg = (
-                "No texi project here (no .texenv/) and no TeX Live on PATH, so "
-                "there is nothing to check. Run `texi doctor` in a project folder, "
-                "or `texi init` to start one."
-            )
-        console.print(f"[yellow]{msg}[/yellow]")
-        raise typer.Exit(1)
-    tree = env_dir if env_dir.is_dir() and _standalone(env_dir) else None
-    usertree = env_dir.is_dir() and tree is None
-    where = (
-        "the standalone .texenv/"
-        if tree
-        else ".texenv/ over the system TeX Live"
-        if usertree
-        else "the system TeX Live"
-    )
-    with console.status("Checking tools…"):
-        checks = tools.core_tools(
-            engine, tree=tree, suffix="user" if usertree else "sys"
-        )
-    failed = _doctor_tools(checks, where, in_project=env_dir.is_dir())
-    with console.status(f"Compiling a test document with {engine}…"):
-        fmt = tools.check_format(engine)
-    failed |= _doctor_format(engine, fmt)
-    failed |= _doctor_biber(tree)
-    if failed:
-        raise typer.Exit(1)
-
-
-def _shown_path(path: str | None) -> str | None:
-    """``path`` relative to the project (``.texenv/bin/...``) when it is inside it."""
-    if path is None:
-        return None
-    try:
-        return Path(path).relative_to(Path.cwd()).as_posix()
-    except ValueError:
-        return path
-
-
-def _doctor_tools(
-    checks: list[tools.ToolCheck], where: str, *, in_project: bool
-) -> bool:
-    """Print one line per tool; True if a required one is broken."""
-    lines = []
-    for c in checks:
-        if c.ok:
-            lines.append(
-                f"✔ {c.name}: {_shown_path(c.path)} ({c.version or 'no version'})"
-            )
-        else:
-            mark = "✖" if c.required else "⚠"
-            lines.append(f"{mark} {c.name}: {c.problem}")
-    _note(title=f"Tools in {where}", content=[escape(line) for line in lines])
-    broken = [c for c in checks if c.required and not c.ok]
-    if in_project and any(c.name == "latexmk" and not c.ok for c in checks):
-        console.print("[dim]latexmk is installed by the next `texi build`.[/dim]")
-    if broken and any("did not install" in (c.problem or "") for c in broken):
-        console.print(
-            "[yellow]Run `texi sync` to install the missing packages.[/yellow]"
-        )
-    return bool(broken)
-
-
-def _doctor_format(engine: str, fmt: tools.FormatCheck) -> bool:
-    """Print the format check; True if the test document failed."""
-    _note(
-        title=f"{engine} format",
-        content=[
-            escape(
-                "formats: "
-                + (", ".join(map(str, map(_shown_path, fmt.formats))) or "none found")
-            ),
-            escape(f"expl3.sty: {_shown_path(fmt.expl3) or 'not found'}"),
-            "test document: ok" if fmt.problem is None else "test document: failed",
-        ],
-    )
-    if len(fmt.formats) > 1:
-        console.print(
-            "[yellow]Several formats found; a stale user format may shadow the "
-            "system one. Run `texi formats --user`.[/yellow]"
-        )
-    if fmt.problem is None:
-        return False
-    console.print(f"[red]✖ {escape(fmt.problem)}[/red]")
-    if "Mismatched LaTeX support files" in fmt.problem or "format" in fmt.problem:
-        console.print("[yellow]Rebuild the formats with `texi formats`.[/yellow]")
-    return True
-
-
-def _doctor_biber(tree: Path | None) -> bool:
-    """Report biber and biblatex; True if biblatex is installed and biber is broken."""
-    with console.status("Running biber --version…"):
-        check = tools.check_biber(tree)
-    _note(
-        title="biber",
-        content=[
-            escape(f"which biber: {_shown_path(check.path) or 'not found'}"),
-            escape(f"biber version: {check.version or '-'}"),
-            escape(f"biblatex version: {check.biblatex or 'not installed'}"),
-        ],
-    )
-    if check.problem is None or check.biblatex is None:
-        return False  # without biblatex nothing needs biber
-    if check.path is None:
-        console.print(
-            "[yellow]biber not found; documents that use biblatex with its "
-            "default backend cannot build. Run `texi add biber`.[/yellow]"
-        )
-        return False  # bibtex backend documents still build
-    console.print(
-        f"[red]✖ {escape(check.problem)}; documents that use biblatex with "
-        "biber will not build.[/red]"
-    )
-    return True
-
-
-@app.command(
-    help="Rebuild LaTeX format files (fmtutil). Offers to fix TeX Live permissions if sudo would be needed.",
-    rich_help_panel="TeX Live maintenance",
-)
-def formats(
-    user: bool = typer.Option(
-        False, "--user", help="Rebuild user formats (fmtutil-user)."
-    ),
-    missing: bool = typer.Option(
-        False, "--missing", help="Only build formats that don't exist yet."
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help="Don't ask; use sudo if the TeX Live tree isn't writable.",
-    ),
-) -> None:
-    """Rebuild LaTeX formats (system via sudo by default)."""
-    flag = "--missing" if missing else "--all"
-    sudo = False if user else _needs_sudo(f"fmtutil-sys {flag}", yes=yes)
-    try:
-        console.print(
-            escape(
-                tools.fmtutil_user(flag) if user else tools.fmtutil_sys(flag, sudo=sudo)
-            )
-        )
-    except tools.ToolError as e:
-        console.print(f"[red]{escape(str(e))}[/red]")
-        raise typer.Exit(1) from e
-
-
-@app.command(
-    help="Rebuild font maps (updmap). Run this after installing fonts.",
-    rich_help_panel="TeX Live maintenance",
-)
-def updmap(
-    user: bool = typer.Option(
-        False, "--user", help="Regenerate user font maps (updmap-user)."
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help="Don't ask; use sudo if the TeX Live tree isn't writable.",
-    ),
-) -> None:
-    """Regenerate font maps (system via sudo by default); run after installing fonts."""
-    sudo = False if user else _needs_sudo("updmap-sys", yes=yes)
-    try:
-        console.print(
-            escape(tools.updmap_user() if user else tools.updmap_sys(sudo=sudo))
-        )
-    except tools.ToolError as e:
-        console.print(f"[red]{escape(str(e))}[/red]")
-        raise typer.Exit(1) from e
-
-
-@app.command(
-    help="Rebuild TeX's file-name databases (ls-R) of .texenv/, or of the given directories.",
-    rich_help_panel="TeX Live maintenance",
-)
-def mktexlsr(
-    dirs: Annotated[
-        list[Path] | None,
-        typer.Argument(help="Directories to index. Default: the trees of .texenv/."),
-    ] = None,
-) -> None:
-    """Write ls-R files with texi's own implementation (no mktexlsr program)."""
-    env_dir = Path.cwd() / ".texenv"
-    targets = dirs or archive.mktexlsr_targets(env_dir, standalone=_standalone(env_dir))
-    if not any(t.is_dir() for t in targets):
-        console.print("[red]Nothing to index. Run `texi sync` first.[/red]")
-        raise typer.Exit(code=1)
-    try:
-        for path in lsr.write_all(targets):
-            console.print(f"[green]✔[/green] {escape(str(path))}")
-    except lsr.LsrError as e:
-        console.print(f"[red]{escape(str(e))}[/red]")
-        raise typer.Exit(code=1) from e
-
-
-@app.command(
-    help="Rebuild the LuaTeX font database, e.g. when lualatex can't find a font.",
-    rich_help_panel="TeX Live maintenance",
-)
-def luaotfload(
-    force: bool = typer.Option(
-        False, "--force", help="Rebuild the whole database (--update --force)."
-    ),
-) -> None:
-    """Rebuild the LuaTeX font name database (luaotfload-tool --update)."""
-    try:
-        console.print(
-            escape(
-                tools.luaotfload_update("--update", "--force")
-                if force
-                else tools.luaotfload_update()
-            )
-        )
-    except tools.ToolError as e:
-        console.print(f"[red]{escape(str(e))}[/red]")
-        raise typer.Exit(1) from e
+# texi doctor, formats, updmap, mktexlsr and luaotfload, in this help position.
+app.registered_commands.extend(maintenance_cli.app.registered_commands)
 
 
 @app.command(
     help="List packages in .texenv/ that have a newer revision in the repository. Installs nothing.",
     rich_help_panel="Project",
 )
-def outdated(debug: DebugOpt = False) -> None:
+def outdated(_debug: DebugOpt = False) -> None:
     """Fetch the latest package index and list what `texi sync` would update."""
     intro("texi outdated")
     config = load_project_config(Path.cwd() / "texproject.toml")
@@ -4149,7 +2806,7 @@ def list_packages(
             help="Show each package's short description (caption).",
         ),
     ] = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Plain `name rREVISION` lines (no banner), so the output can be piped."""
     env_dir = Path.cwd() / ".texenv"
@@ -4213,7 +2870,7 @@ def tree(
             "(links that run through other packages are kept).",
         ),
     ] = True,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """List installed packages as a dependency tree."""
     intro("texi tree")
@@ -4286,7 +2943,7 @@ def _has_seen(n: deptree.Node) -> bool:
     help="List packages in texproject.toml that the last build and your sources do not use.",
     rich_help_panel="Project",
 )
-def unused(debug: DebugOpt = False) -> None:
+def unused(_debug: DebugOpt = False) -> None:
     """Packages you can remove from texproject.toml without changing the build."""
     intro("texi unused")
     cwd = Path.cwd()
@@ -4505,7 +3162,7 @@ def cache_prune(
         bool,
         typer.Option("--dry-run", "-n", help="Only list what would be removed."),
     ] = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Remove cached packages (and incomplete downloads) this project's .texenv/ does not use, and old revisions of those it does.
 

@@ -94,10 +94,18 @@ def _pack() -> Pack | None:
         return None
 
 
-def grammar_parser(name: str) -> Parser:
+#: Seconds to wait for a grammar download from ``texi init``/``texi sync``.
+PREFETCH_DEADLINE = 120.0
+#: Seconds to wait when a scan needs a grammar that was never fetched.
+LAZY_DEADLINE = 20.0
+
+
+def grammar_parser(name: str, *, deadline: float = LAZY_DEADLINE) -> Parser:
     """A parser for grammar *name*, downloading it to :func:`cache_dir` if needed.
 
-    Raises if the pack is not installed or the download fails.
+    A download that takes longer than *deadline* seconds is abandoned, so a
+    stalled network cannot hang texi. Raises if the pack is not installed or
+    the download fails or times out.
     """
     from tree_sitter import Parser
 
@@ -105,7 +113,7 @@ def grammar_parser(name: str) -> Parser:
         msg = "tree-sitter-language-pack is not available"
         raise RuntimeError(msg)
     # ``Pack.parser`` ignores the configured cache_dir; ``Pack.language`` honours it.
-    return Parser(pack.language(name))
+    return Parser(pack.language_with_deadline(name, deadline))
 
 
 @cache
@@ -168,13 +176,34 @@ def prune_old_versions() -> list[Path]:
 
 def prefetch(name: str = "latex") -> bool:
     """Download grammar *name* now (while there is network); True if it is usable."""
-    if name == "latex":
-        return _parser() is not None
     try:
-        grammar_parser(name)
+        grammar_parser(name, deadline=PREFETCH_DEADLINE)
     except Exception:  # not installed, or the grammar download failed
         return False
+    if name == "latex":
+        _parser.cache_clear()  # a scan that failed earlier may now parse
     return True
+
+
+def prune_bundles() -> list[Path]:
+    """Delete the downloaded grammar bundle once every grammar is extracted.
+
+    The pack downloads all grammars as one archive (about 27 MB) and extracts
+    the ones asked for into ``libs/``. It loads them from there and never reads
+    the archive again; a grammar not yet extracted downloads it anew.
+    """
+    if (pack := _pack()) is None or missing_grammars():
+        return []
+    try:
+        bundles = Path(pack.cache_dir()).parent / "bundles"
+    except Exception:
+        return []
+    removed = []
+    for f in bundles.glob("*.tar.zst"):
+        if f.is_file() and not f.is_symlink():
+            f.unlink(missing_ok=True)
+            removed.append(f)
+    return removed
 
 
 @dataclass(frozen=True)

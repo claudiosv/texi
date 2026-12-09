@@ -16,6 +16,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
+from texi import cli_common
 from texi import tlpdb as tl
 from texi.pyclack.utils.console import console
 
@@ -31,17 +32,11 @@ HL = "bold yellow"
 
 
 def _set_debug(value: bool) -> None:
-    # Lazy: texi.cli imports this module, so it cannot be imported at load time.
-    if value:
-        from texi import cli
-
-        cli._set_debug(True)
+    cli_common._set_debug(value)
 
 
 def _debug() -> bool:
-    from texi import cli
-
-    return cli.DEBUG
+    return cli_common.DEBUG
 
 
 RepoOpt = Annotated[
@@ -206,7 +201,7 @@ def stats(
     repository: RepoOpt = None,
     local: LocalOpt = None,
     refresh: RefreshOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Show where the database comes from, its size and what it contains."""
     with _load(repository, local, refresh) as db:
@@ -243,7 +238,7 @@ def search(
     repository: RepoOpt = None,
     local: LocalOpt = None,
     refresh: RefreshOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Search package names, descriptions and (with --file) file names."""
     q = query[0] if regex and len(query) == 1 else " ".join(query)
@@ -468,7 +463,7 @@ def info(
     repository: RepoOpt = None,
     local: LocalOpt = None,
     refresh: RefreshOpt = False,
-    debug: DebugOpt = False,
+    _debug: DebugOpt = False,
 ) -> None:
     """Show everything the database knows about a package."""
     with _load(repository, local, refresh, quiet=as_json) as db:

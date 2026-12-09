@@ -111,3 +111,43 @@ def test_prune_old_versions_skips_unexpected_layout(
     monkeypatch.setattr(texscan, "_pack", lambda: FakePack())
     assert texscan.prune_old_versions() == []
     assert (tmp_path / "v1.0.0").is_dir()
+
+
+def test_prune_bundles_only_when_every_grammar_is_on_disk(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version = tmp_path / "v2.1.0"
+    (version / "libs").mkdir(parents=True)
+    (version / "bundles").mkdir()
+    bundle = version / "bundles" / "macos-arm64-abc.tar.zst"
+    bundle.write_bytes(b"x")
+
+    class FakePack:
+        def cache_dir(self) -> str:
+            return str(version / "libs")
+
+    monkeypatch.setattr(texscan, "_pack", lambda: FakePack())
+    monkeypatch.setattr(texscan, "missing_grammars", lambda: ["bibtex"])
+    assert texscan.prune_bundles() == []
+    assert bundle.exists()
+    monkeypatch.setattr(texscan, "missing_grammars", list)
+    assert texscan.prune_bundles() == [bundle]
+    assert not bundle.exists()
+
+
+def test_grammar_downloads_have_a_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    class FakePack:
+        def language_with_deadline(self, name: str, secs: float):
+            calls.append((name, secs))
+            raise TimeoutError
+
+    monkeypatch.setattr(texscan, "_pack", lambda: FakePack())
+    assert texscan.prefetch("bibtex") is False
+    with pytest.raises(TimeoutError):
+        texscan.grammar_parser("latex")
+    assert calls == [
+        ("bibtex", texscan.PREFETCH_DEADLINE),
+        ("latex", texscan.LAZY_DEADLINE),
+    ]

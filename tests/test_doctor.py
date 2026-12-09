@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from texi import cli, tools
+from texi import cli, maintenance_cli, texscan, tools
 
 OK_TOOLS = {
     "kpsewhich": 'echo "kpathsea version 6.4.2"',
@@ -134,6 +134,9 @@ def test_no_biblatex(tmp_path, monkeypatch) -> None:
 
 def _doctor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        maintenance_cli, "_prefetch_grammar", lambda: None
+    )  # no network
     r = CliRunner().invoke(cli.app, ["doctor", *args])
     return r, " ".join(r.output.split())
 
@@ -240,3 +243,12 @@ def _doctor_cmd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
     monkeypatch.chdir(tmp_path)
     r = CliRunner().invoke(cli.app, list(args))
     return r, " ".join(r.output.split())
+
+
+def test_doctor_reports_grammars(tmp_path, monkeypatch, biblatex) -> None:
+    _bin(tmp_path, monkeypatch, **OK_TOOLS)
+    monkeypatch.setattr(texscan, "is_cached", lambda name="latex": name == "latex")
+    r, out = _doctor(tmp_path, monkeypatch)
+    assert r.exit_code == 0, r.output  # a missing grammar is not a failure
+    assert "LaTeX: cached" in out
+    assert "BibTeX: not available" in out

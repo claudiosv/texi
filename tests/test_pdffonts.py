@@ -4,7 +4,7 @@ import pymupdf
 import pytest
 from typer.testing import CliRunner
 
-from texi import pdffonts
+from texi import pdf_fonts_cli, pdffonts
 from texi.cli import app
 
 VECTOR_A = b"500 0 0 0 400 700 d1\n0 0 m\n400 0 l\n200 700 l\nh\nf"
@@ -251,12 +251,11 @@ def test_cli_discover_confirmation(
     monkeypatch: pytest.MonkeyPatch,
     accept: bool,
 ) -> None:
-    from texi import cli
     from texi.config import TexProjectConfig
 
     monkeypatch.chdir(tmp_path)
     config = TexProjectConfig()
-    monkeypatch.setattr(cli, "load_project_config", lambda _: config)
+    monkeypatch.setattr(pdf_fonts_cli, "load_project_config", lambda _: config)
     aux = tmp_path / config.build.aux_dir
     aux.mkdir(parents=True, exist_ok=True)
     (aux / f"{config.jobname}.fls").write_text(
@@ -269,7 +268,7 @@ def test_cli_discover_confirmation(
         assert not vector_pdf.with_suffix(".pdf.bak").exists()
         return accept
 
-    monkeypatch.setattr(cli, "_confirm", confirm)
+    monkeypatch.setattr(pdf_fonts_cli, "_confirm", confirm)
     result = CliRunner().invoke(app, ["pdf-fonts", "outline", "--in-place"])
     assert result.exit_code == 0, result.output
     assert prompts == ["Apply these changes?"]
