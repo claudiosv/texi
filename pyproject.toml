@@ -70,6 +70,10 @@ docs = [
 [tool.pytest.ini_options]
 markers = ["network: hits the live CTAN API; skipped unless --network or TEXI_NETWORK=1"]
 timeout = 60
+filterwarnings = [
+    # pymupdf's SWIG bindings, on import; nothing texi can change.
+    "ignore:builtin type (SwigPyPacked|SwigPyObject|swigvarlink) has no __module__ attribute:DeprecationWarning",
+]
 
 [tool.coverage.run]
 source = ["texi"]

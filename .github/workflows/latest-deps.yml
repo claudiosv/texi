@@ -1,0 +1,42 @@
+name: Latest dependencies
+
+# `uv tool install texi-cli` ignores uv.lock and takes the newest versions the
+# bounds in pyproject.toml allow. This checks those still work, so a breaking
+# upstream release shows up here before a user hits it.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Resolve the newest allowed versions
+        run: uv lock --upgrade
+
+      - name: Show what changed against the committed lockfile
+        run: git --no-pager diff --no-ext-diff --no-color --stat -- uv.lock
+
+      - name: Tests
+        run: uv run --locked pytest -q
+
+      - name: Install as a tool, as users do
+        run: |
+          uv tool install .
+          texi --help > /dev/null
+
+      # Upper bounds hold back new major versions; list them so they get a look.
+      - name: Direct dependencies with newer releases
+        run: uv tree --outdated --depth 1 --all-groups | grep latest || echo "None held back."

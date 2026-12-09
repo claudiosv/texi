@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Check the lockfile is current
+        run: uv lock --check
+
+      - name: Ruff
+        run: |
+          uv run --locked ruff check --output-format=github
+          uv run --locked ruff format --check
+
+      - name: ty
+        run: uv run --locked ty check
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      # The LaTeX and BibTeX grammars, so the parser tests run instead of skipping.
+      - name: Cache tree-sitter grammars
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/texi/grammar
+          key: grammar-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Fetch the grammars
+        run: uv run --locked python -c "from texi import texscan; assert all(texscan.prefetch(n) for n in texscan.GRAMMARS)"
+
+      - name: Tests
+        run: uv run --locked pytest -q
