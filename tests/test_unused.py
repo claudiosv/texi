@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from texi import cli, deptree, unused
+from texi import cli, deptree, env_setup, unused
 
 runner = CliRunner()
 
@@ -93,7 +93,7 @@ def test_command_needs_a_build_record(
         '[project]\nname = "p"\ndependencies = ["used"]\n'
     )
     monkeypatch.chdir(proj)
-    monkeypatch.setattr(cli, "_target_arch", lambda e: "universal-darwin")
+    monkeypatch.setattr(env_setup, "_target_arch", lambda e: "universal-darwin")
     r = runner.invoke(cli.app, ["unused"])
     assert r.exit_code == 1
     assert "Run `texi build` first" in " ".join(r.output.split())
@@ -112,9 +112,9 @@ def test_command_lists_unused(env: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         f"PWD {proj}\nINPUT {root}/texmf-dist/tex/latex/used/used.sty\n"
     )
     monkeypatch.chdir(proj)
-    monkeypatch.setattr(cli, "_target_arch", lambda e: "universal-darwin")
+    monkeypatch.setattr(env_setup, "_target_arch", lambda e: "universal-darwin")
     monkeypatch.setattr(
-        cli, "resolve_dependencies", lambda names, console, *a: sorted(names)
+        env_setup, "resolve_dependencies", lambda names, console, *a: sorted(names)
     )
     r = runner.invoke(cli.app, ["unused"])
     flat = " ".join(r.output.split())

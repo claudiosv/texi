@@ -19,7 +19,16 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from typer.testing import CliRunner
 
-from texi import cli, latexmkrc
+from texi import (
+    build_cli,
+    cli,
+    cli_common,
+    env_setup,
+    latexmkrc,
+    project_cli,
+    texenv,
+    tlpdb,
+)
 from texi.config import BuildConfig, LatexmkDirectories, TexFmtConfig, TexProjectConfig
 
 FEW = settings(max_examples=50, deadline=None)
@@ -311,7 +320,7 @@ def test_load_project_config_exits_cleanly(content: bytes) -> None:
         path = Path(tmp) / "texproject.toml"
         path.write_bytes(content)
         with suppress(typer.Exit):
-            cli.load_project_config(path)
+            cli_common.load_project_config(path)
 
 
 # --- _add_to_toml -------------------------------------------------------------
@@ -364,7 +373,7 @@ def add_to_toml(text: str, new: list[str]) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "texproject.toml"
         path.write_text(text, encoding="utf-8")
-        cli._add_to_toml(path, new)
+        project_cli._add_to_toml(path, new)
         return path.read_text(encoding="utf-8")
 
 
@@ -407,7 +416,7 @@ def test_add_to_toml_leaves_an_unsupported_layout_alone() -> None:
         path = Path(tmp) / "texproject.toml"
         path.write_text(text, encoding="utf-8")
         with pytest.raises(typer.Exit):
-            cli._add_to_toml(path, ["new"])
+            project_cli._add_to_toml(path, ["new"])
         assert path.read_text(encoding="utf-8") == text
 
 
@@ -439,11 +448,11 @@ def test_lock_round_trip(
 ) -> None:
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
         # the real one may ask the system TeX Live
-        mp.setattr(cli, "_texlive_year", lambda _env_dir: year)
-        mp.setattr(cli, "PROJECT_REPOSITORY", repository, raising=False)
+        mp.setattr(project_cli, "_texlive_year", lambda _env_dir: year)
+        mp.setattr(cli_common.state, "project_repository", repository)
         path = Path(tmp) / "texi.lock"
-        cli._write_lock(path, revs)
-        assert cli._read_lock(path) == revs
+        project_cli._write_lock(path, revs)
+        assert project_cli._read_lock(path) == revs
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         assert data.get("texlive") == year
         assert data.get("repository") == repository
@@ -453,7 +462,7 @@ def read_lock(content: bytes) -> dict[str, int]:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "texi.lock"
         path.write_bytes(content)
-        return cli._read_lock(path)
+        return project_cli._read_lock(path)
 
 
 # any bytes, and valid TOML whose `packages`, or a revision in it, has the wrong type
@@ -508,13 +517,13 @@ def test_installed_packages_come_from_real_tlpdb_lines(sep: str, revision: str) 
     forged = sep.join(["", "name evil", "revision 7"])
     text = f"name good\nrevision {revision}\nlongdesc x{forged}\n\n"
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
-        mp.setattr(cli.tlpdb_mod, "load_local_installed", lambda: None)
+        mp.setattr(tlpdb, "load_local_installed", lambda: None)
         env_dir = Path(tmp)
         (env_dir / "tlpkg").mkdir()
         (env_dir / "tlpkg" / "texlive.tlpdb").write_text(text, encoding="utf-8")
-        assert cli._usertree_packages(env_dir) == {"good"}
-        assert cli._categories(env_dir) == {}
-        revs = cli._package_revisions(env_dir, ["good", "evil"])
+        assert env_setup._usertree_packages(env_dir) == {"good"}
+        assert project_cli._categories(env_dir) == {}
+        revs = project_cli._package_revisions(env_dir, ["good", "evil"])
     ok = revision.isascii() and revision.isdigit() and len(revision) < 19
     assert revs == ({"good": int(revision)} if ok else {})
 
@@ -557,12 +566,12 @@ def test_texfmt_config_is_toml(cfg: TexFmtConfig) -> None:
         for key, value in cfg.model_dump().items()
         if value is not None and value != []
     }
-    assert tomllib.loads(cli.texfmt_config(cfg)) == expected
+    assert tomllib.loads(build_cli.texfmt_config(cfg)) == expected
 
 
 def test_texfmt_config_astral_character() -> None:
     cfg = TexFmtConfig(lists=["\U0001f600"])
-    assert tomllib.loads(cli.texfmt_config(cfg))["lists"] == ["\U0001f600"]
+    assert tomllib.loads(build_cli.texfmt_config(cfg))["lists"] == ["\U0001f600"]
 
 
 # --- sty cache ----------------------------------------------------------------
@@ -572,7 +581,7 @@ def test_texfmt_config_astral_character() -> None:
 def cache_home() -> Generator[Path]:
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
         mp.setenv("XDG_CACHE_HOME", tmp)
-        path = cli.sty_cache_path()
+        path = env_setup.sty_cache_path()
         assert path.is_relative_to(tmp)
         path.parent.mkdir(parents=True)
         yield path
@@ -586,8 +595,8 @@ def cache_home() -> Generator[Path]:
 )
 def test_sty_cache_round_trip(cache: dict[str, list[str]]) -> None:
     with cache_home():
-        cli.save_sty_cache(cache)
-        assert cli.load_sty_cache() == cache
+        env_setup.save_sty_cache(cache)
+        assert env_setup.load_sty_cache() == cache
 
 
 @FEW
@@ -608,7 +617,7 @@ def test_sty_cache_round_trip(cache: dict[str, list[str]]) -> None:
 def test_sty_cache_load_never_raises_on_text(content: bytes) -> None:
     with cache_home() as path:
         path.write_bytes(content)
-        cache = cli.load_sty_cache()  # the result type is checked below
+        cache = env_setup.load_sty_cache()  # the result type is checked below
     assert isinstance(cache, dict)
     for names in cache.values():
         assert isinstance(names, list)
@@ -618,13 +627,13 @@ def test_sty_cache_load_never_raises_on_text(content: bytes) -> None:
 def test_sty_cache_not_utf8() -> None:
     with cache_home() as path:
         path.write_bytes(b"\xff")
-        assert cli.load_sty_cache() == {}
+        assert env_setup.load_sty_cache() == {}
 
 
 def test_sty_cache_not_an_object() -> None:
     with cache_home() as path:
         path.write_text("[]", encoding="utf-8")
-        assert cli.load_sty_cache() == {}
+        assert env_setup.load_sty_cache() == {}
 
 
 # --- texi activate ------------------------------------------------------------
@@ -674,7 +683,7 @@ dir_names = st.text("ab '$\\\"", min_size=1, max_size=6)
 
 @FEW
 @given(
-    shell=st.sampled_from(list(cli.ShellName)),
+    shell=st.sampled_from(list(project_cli.ShellName)),
     name=dir_names,
     path=st.lists(path_entries, min_size=1, max_size=3),
     variables=st.dictionaries(env_names, shell_text, max_size=3),
@@ -682,7 +691,7 @@ dir_names = st.text("ab '$\\\"", min_size=1, max_size=6)
     has_bin=st.booleans(),
 )
 def test_shell_commands_round_trip(
-    shell: cli.ShellName,
+    shell: project_cli.ShellName,
     name: str,
     path: list[str],
     variables: dict[str, str],
@@ -697,13 +706,13 @@ def test_shell_commands_round_trip(
         if has_bin:
             (env_dir / "bin" / "arch").mkdir(parents=True)
         mp.setenv("PATH", os.pathsep.join([bin_s, *path] if has_bin else path))
-        out = cli._shell_commands(shell, env_dir, variables, off=off)
+        out = project_cli._shell_commands(shell, env_dir, variables, off=off)
         root = str(env_dir.resolve())
     names = sorted(variables)
     entries = path if off or not has_bin else [bin_s, *path]
     assert "" not in entries
-    scrubbed = list(cli.texenv.SCRUBBED)
-    if shell is cli.ShellName.FISH:
+    scrubbed = list(texenv.SCRUBBED)
+    if shell is project_cli.ShellName.FISH:
         expected = [["set", "-gx", "PATH", *entries]]
         if off:
             expected += [["set", "-e", n] for n in [*names, "TEXI_ENV"]]
@@ -728,21 +737,27 @@ def test_shell_commands_round_trip(
 def test_activate_usertree_without_bin() -> None:
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
         env_dir = Path(tmp) / ".texenv"
-        cli.texenv.init_usertree(env_dir)
+        texenv.init_usertree(env_dir)
         mp.setenv("PATH", "/usr/bin")
-        out = cli._shell_commands(cli.ShellName.BASH, env_dir, {}, off=False)
+        out = project_cli._shell_commands(
+            project_cli.ShellName.BASH, env_dir, {}, off=False
+        )
     path = shlex.split(out)[1].removeprefix("PATH=")
     assert "" not in path.split(os.pathsep)
 
 
 @pytest.mark.parametrize("off", [False, True])
-@pytest.mark.parametrize("shell", [cli.ShellName.BASH, cli.ShellName.ZSH])
-def test_activate_never_sets_an_empty_path(shell: cli.ShellName, off: bool) -> None:
+@pytest.mark.parametrize(
+    "shell", [project_cli.ShellName.BASH, project_cli.ShellName.ZSH]
+)
+def test_activate_never_sets_an_empty_path(
+    shell: project_cli.ShellName, off: bool
+) -> None:
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
         env_dir = Path(tmp) / ".texenv"
-        cli.texenv.init_usertree(env_dir)
+        texenv.init_usertree(env_dir)
         mp.setenv("PATH", "")
-        out = cli._shell_commands(shell, env_dir, {}, off=off)
+        out = project_cli._shell_commands(shell, env_dir, {}, off=off)
     assert "PATH=" not in out
 
 
@@ -750,15 +765,15 @@ def test_activate_never_sets_an_empty_path(shell: cli.ShellName, off: bool) -> N
 def test_activate_env_adds_no_empty_path_entry(before: str | None) -> None:
     with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
         env_dir = Path(tmp) / ".texenv"
-        cli.texenv.init_usertree(env_dir)
+        texenv.init_usertree(env_dir)
         (env_dir / "bin" / "arch").mkdir(parents=True)
-        mp.setattr(cli, "latexmk_path", None)
+        mp.setattr(cli_common.state, "latexmk_path", None)
         if before is None:
             mp.delenv("PATH", raising=False)
         else:
             mp.setenv("PATH", before)
-        cli._activate_env(env_dir)
-        cli._activate_env(env_dir)  # a second call adds nothing
+        env_setup._activate_env(env_dir)
+        env_setup._activate_env(env_dir)  # a second call adds nothing
         entries = os.environ["PATH"].split(os.pathsep)
     assert entries == [str(env_dir / "bin" / "arch"), *([before] if before else [])]
 
@@ -787,8 +802,8 @@ def test_init_writes_valid_toml_for_any_directory_name(name: str) -> None:
         project = Path(tmp) / name
         project.mkdir()
         mp.chdir(project)
-        mp.setattr(cli, "_prefetch_grammar", lambda: None)
-        mp.setattr(cli, "_create_env", lambda repository=None: None)
+        mp.setattr(project_cli, "_prefetch_grammar", lambda: None)
+        mp.setattr(project_cli, "_create_env", lambda repository=None: None)
         result = CliRunner().invoke(cli.app, ["init"])
         assert result.exit_code == 0, result.output
         config = tomllib.loads((project / "texproject.toml").read_text("utf-8"))

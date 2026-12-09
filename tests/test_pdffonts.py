@@ -147,7 +147,7 @@ def test_cli_in_place(vector_pdf: Path) -> None:
 def test_warn_type3(
     vector_pdf: Path, plain_pdf: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    from texi.cli import _warn_type3
+    from texi.build_cli import _warn_type3
 
     _warn_type3(plain_pdf)
     assert capsys.readouterr().out == ""
@@ -185,7 +185,7 @@ def test_warn_type3_included_pdfs(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    from texi.cli import _warn_type3
+    from texi.build_cli import _warn_type3
 
     figures = tmp_path / "figures"
     figures.mkdir()
@@ -211,7 +211,7 @@ def test_warn_type3_included_pdfs(
 def test_warn_type3_missing_recorder(
     vector_pdf: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    from texi.cli import _warn_type3
+    from texi.build_cli import _warn_type3
 
     _warn_type3(vector_pdf, vector_pdf.with_suffix(".fls"))
     output = capsys.readouterr().out

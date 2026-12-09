@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from texi import cli
+from texi import build_cli, env_setup
 
 LATEXDIFF = f"""#!{sys.executable}
 import sys
@@ -53,10 +53,10 @@ def install(
         (cwd / "build" / f"{jobname}.pdf").write_bytes(b"%PDF-diff")
         return 0, ""
 
-    monkeypatch.setattr(cli, "_run_captured", fake_captured)
-    monkeypatch.setattr(cli, "_ensure_latexmk", lambda: None)
-    monkeypatch.setattr(cli, "_check_type3", lambda config: None)
+    monkeypatch.setattr(build_cli, "_run_captured", fake_captured)
+    monkeypatch.setattr(env_setup, "_ensure_latexmk", lambda: None)
+    monkeypatch.setattr(build_cli, "_check_type3", lambda config: None)
     monkeypatch.setattr(
-        cli, "_open_pdf", lambda pdf, config: seen["opened"].append(pdf)
+        build_cli, "_open_pdf", lambda pdf, config: seen["opened"].append(pdf)
     )
     return seen

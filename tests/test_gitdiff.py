@@ -8,7 +8,7 @@ import diff_fakes
 import pytest
 from typer.testing import CliRunner
 
-from texi import cli, gitdiff
+from texi import build_cli, cli, env_setup, gitdiff, tools
 
 runner = CliRunner()
 
@@ -252,12 +252,14 @@ def test_markup_packages_installed_when_missing(tmp_path: Path, monkeypatch) -> 
         "\\RequirePackage[normalem]{ulem}\n\\usepackage{changebar}\n\\begin{document}",
     )
     found = {"ulem.sty"}
-    monkeypatch.setattr(cli.tools, "kpsewhich", lambda f: [f] if f in found else [])
-    monkeypatch.setattr(cli, "resolve_dependencies", lambda names, console: names)
+    monkeypatch.setattr(tools, "kpsewhich", lambda f: [f] if f in found else [])
+    monkeypatch.setattr(env_setup, "resolve_dependencies", lambda names, console: names)
     installed: list[list[str]] = []
-    monkeypatch.setattr(cli, "_archive_tools", lambda p, label: installed.append(p))
-    cli._ensure_markup_packages(diff, new, env_dir)
+    monkeypatch.setattr(
+        env_setup, "_archive_tools", lambda p, label: installed.append(p)
+    )
+    build_cli._ensure_markup_packages(diff, new, env_dir)
     assert installed == [["changebar"]]  # amsmath is the document's own; ulem is there
     found.add("changebar.sty")
-    cli._ensure_markup_packages(diff, new, env_dir)
+    build_cli._ensure_markup_packages(diff, new, env_dir)
     assert installed == [["changebar"]]

@@ -260,7 +260,7 @@ def test_bookkeeping_parses(tmp_path: Path) -> None:
     assert obj.revision == "100"
     assert archive.installed_revision(env, "foo") == 100
     assert archive.managed(env)["foo"]["revision"] == "100"
-    from texi.cli import _usertree_packages
+    from texi.env_setup import _usertree_packages
 
     assert {"foo", "bar"} <= _usertree_packages(env)
 

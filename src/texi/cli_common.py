@@ -3,9 +3,11 @@
 import functools
 import getpass
 import os
+import shutil
 import subprocess
 import textwrap
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -29,6 +31,20 @@ from texi.pyclack.utils.console import console
 if TYPE_CHECKING:
     from rich.console import Console
 
+
+@dataclass
+class State:
+    """Settings that commands change while they run, shared by every command module."""
+
+    #: latexmk on PATH; updated when .texenv/ is activated.
+    latexmk_path: str | None = field(default_factory=lambda: shutil.which("latexmk"))
+    #: tex-fmt on PATH.
+    texfmt_path: str | None = field(default_factory=lambda: shutil.which("tex-fmt"))
+    #: ``[project] repository`` from texproject.toml, recorded in texi.lock.
+    project_repository: str | None = None
+
+
+state = State()
 
 DEBUG = False
 

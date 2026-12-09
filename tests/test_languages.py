@@ -6,7 +6,7 @@ import pytest
 
 from texi import texscan
 from texi import tlpdb as tl
-from texi.cli import babel_options, language_packages
+from texi.project_cli import babel_options, language_packages
 
 TLPDB = """\
 name babel

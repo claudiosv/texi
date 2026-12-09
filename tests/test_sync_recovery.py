@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from texi import archive, cli, tlpdb
+from texi import archive, env_setup, lsr, tlpdb
 
 TEXT = "name texlive-scripts\ncategory TLCore\nrevision 1\n"
 
@@ -40,10 +40,10 @@ def _run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh: tlpdb.Tlpdb):
             installed=["texlive-scripts"], downloaded=["texlive-scripts"]
         )
 
-    monkeypatch.setattr(cli, "_resolver_tlpdb", resolver)
-    monkeypatch.setattr(cli.archive, "install_packages", install)
-    monkeypatch.setattr(cli.lsr, "write_all", lambda targets: None)
-    result = cli._archive_install(
+    monkeypatch.setattr(env_setup, "_resolver_tlpdb", resolver)
+    monkeypatch.setattr(archive, "install_packages", install)
+    monkeypatch.setattr(lsr, "write_all", lambda targets: None)
+    result = env_setup._archive_install(
         _Prog(),  # type: ignore[invalid-argument-type]
         None,
         tmp_path / ".texenv",

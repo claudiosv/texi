@@ -33,15 +33,15 @@ def pytest_collection_modifyitems(
 
 @pytest.fixture(autouse=True)
 def _restore_environ(monkeypatch: pytest.MonkeyPatch):
-    """CLI commands activate .texenv/ by editing os.environ and cli.latexmk_path.
+    """CLI commands activate .texenv/ by editing os.environ and cli_common.state.latexmk_path.
 
     That is right for one command per process, but tests run commands in-process:
     without this, PATH/PERL5LIB/TEXMF* point the next test at a deleted tmp tree.
     """
-    from texi import cli
+    from texi import cli_common
 
     saved = os.environ.copy()
-    monkeypatch.setattr(cli, "latexmk_path", cli.latexmk_path)
+    monkeypatch.setattr(cli_common.state, "latexmk_path", cli_common.state.latexmk_path)
     yield
     os.environ.clear()
     os.environ.update(saved)
@@ -75,6 +75,6 @@ def _no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _no_tex_fmt_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI tests must not fetch tex-fmt from CTAN."""
-    from texi import cli
+    from texi import env_setup
 
-    monkeypatch.setattr(cli, "_install_tex_fmt", lambda env_dir, **kw: None)
+    monkeypatch.setattr(env_setup, "_install_tex_fmt", lambda env_dir, **kw: None)

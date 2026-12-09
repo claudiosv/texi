@@ -16,8 +16,10 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from texi import cli_common
+from texi import archive, cli_common
 from texi import tlpdb as tl
+from texi.cli_common import _inflect_engine
+from texi.pyclack.prompts import intro, outro
 from texi.pyclack.utils.console import console
 
 cache_app = typer.Typer(
@@ -480,3 +482,35 @@ def info(
             if i:
                 console.print("\n" + "-" * 40 + "\n")
             _print_info(db, p, show_files=files, all_files=all_files)
+
+
+@cache_app.command("prune")
+def cache_prune(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", "-n", help="Only list what would be removed."),
+    ] = False,
+    _debug: DebugOpt = False,
+) -> None:
+    """Remove cached packages (and incomplete downloads) this project's .texenv/ does not use, and old revisions of those it does.
+
+    The cache is shared by all projects: packages another project needs are
+    downloaded again on its next `texi sync`.
+    """
+    intro("texi cache prune")
+    env_dir = Path.cwd() / ".texenv"
+    managed = archive.managed(env_dir)
+    if not managed:
+        console.print(
+            "[red]No packages from the cache in .texenv/. Run `texi sync` first.[/red]"
+        )
+        raise typer.Exit(code=1)
+    keep = {v["id"] for v in managed.values()}
+    removed = archive.prune(keep, dry_run=dry_run)
+    for entry_id, size in removed:
+        console.print(f"  {entry_id}  {size / 1e6:.1f} MB")
+    total = sum(size for _, size in removed) / 1e6
+    verb = "Would remove" if dry_run else "Removed"
+    outro(
+        f"{verb} {len(removed)} {_inflect_engine().plural('entry', len(removed))}, {total:.1f} MB"
+    )

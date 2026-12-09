@@ -12,10 +12,19 @@ import pytest
 from test_archive import REPO, _db_text, make_client
 from typer.testing import CliRunner
 
-from texi import cli, diagnostics, texenv, tlpdb
+from texi import (
+    archive,
+    build_cli,
+    cli,
+    cli_common,
+    diagnostics,
+    env_setup,
+    texenv,
+    tlpdb,
+)
 
 runner = CliRunner()
-_REAL_RESOLVER_TLPDB = cli._resolver_tlpdb  # the fixtures replace it
+_REAL_RESOLVER_TLPDB = env_setup._resolver_tlpdb  # the fixtures replace it
 
 SYSTEM_TLPDB = """\
 name 00texlive.config
@@ -195,12 +204,14 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system_root: Path) 
         f'[project]\nname = "p"\nrepository = "{REPO}"\ndependencies = ["foo"]\n'
     )
     monkeypatch.chdir(proj)
-    monkeypatch.setattr(cli, "latexmk_path", None)  # _activate_env rebinds these
+    monkeypatch.setattr(
+        cli_common.state, "latexmk_path", None
+    )  # _activate_env rebinds these
     db = tlpdb.parse_tlpdb(_db_text())
-    monkeypatch.setattr(cli, "_resolver_tlpdb", lambda console, refresh=False: db)
-    monkeypatch.setattr(cli, "find_texlive_for_ctan", lambda name: [])
-    monkeypatch.setattr(cli, "load_sty_cache", dict)
-    monkeypatch.setattr(cli, "save_sty_cache", lambda cache: None)
+    monkeypatch.setattr(env_setup, "_resolver_tlpdb", lambda console, refresh=False: db)
+    monkeypatch.setattr(env_setup, "find_texlive_for_ctan", lambda name: [])
+    monkeypatch.setattr(env_setup, "load_sty_cache", dict)
+    monkeypatch.setattr(env_setup, "save_sty_cache", lambda cache: None)
     from texi import archive
 
     monkeypatch.setattr(
@@ -243,7 +254,7 @@ def test_sync_clones_standalone_tree(
     assert not shims.exists(), shims.read_text(encoding="utf-8")
     env = project / ".texenv"
     assert not texenv.is_usertree(env)
-    assert cli._standalone(env)
+    assert cli_common._standalone(env)
     # runfiles live under texmf-dist; the empty stand-in trees exist
     assert (env / "texmf-dist/tex/latex/bar/bar.sty").exists()
     for d in ("texmf-var", "texmf-config", "texmf-local", "texmf-home"):
@@ -306,10 +317,10 @@ def test_latexmk_comes_from_the_archive_when_missing(
         bindir.mkdir(parents=True)
         (bindir / "latexmk").write_text("#!/bin/sh\n")
         (bindir / "latexmk").chmod(0o755)
-        return cli.archive.Result()
+        return archive.Result()
 
-    monkeypatch.setattr(cli, "_archive_install", fake_install)
-    cli._ensure_latexmk()
+    monkeypatch.setattr(env_setup, "_archive_install", fake_install)
+    env_setup._ensure_latexmk()
     assert calls == [["latexmk"]]
     assert shutil.which("latexmk") == str(project / ".texenv/bin/x86_64-linux/latexmk")
     assert not shims.exists()
@@ -320,9 +331,9 @@ def test_usertree_with_bin_is_not_standalone(tmp_path: Path) -> None:
     texenv.init_usertree(env)
     (env / "bin" / "x86_64-linux").mkdir(parents=True)
     assert texenv.env_bin(env) is not None
-    assert not cli._standalone(env)
+    assert not cli_common._standalone(env)
     (env / "tlpkg/texlive.tlpdb").write_text("name x\n")  # no setting_usertree
-    assert cli._standalone(env)
+    assert cli_common._standalone(env)
 
 
 # --- standalone tree ---------------------------------------------------------------
@@ -359,9 +370,9 @@ def test_build_reruns_full_after_previous_error(
             return 12, "Latexmk: 'pdflatex' gave an error in previous invocation\n"
         return 0, "Latexmk: All targets (main.pdf) are up-to-date\n"
 
-    monkeypatch.setattr(cli, "_run_captured", fake_captured)
-    monkeypatch.setattr(cli, "_ensure_latexmk", lambda: None)
-    monkeypatch.setattr(cli, "_check_type3", lambda config: None)
+    monkeypatch.setattr(build_cli, "_run_captured", fake_captured)
+    monkeypatch.setattr(env_setup, "_ensure_latexmk", lambda: None)
+    monkeypatch.setattr(build_cli, "_check_type3", lambda config: None)
     r = runner.invoke(cli.app, ["build"])
     assert len(calls) == 2, r.output
     assert calls[0] is False and calls[1] is True, calls
@@ -378,7 +389,7 @@ def test_all_warnings_flag_lists_everything(
         )
         for i in range(20)
     ]
-    config = cli.load_project_config(project / "texproject.toml")
+    config = cli_common.load_project_config(project / "texproject.toml")
     diagnostics._print_diagnostics(diags, config)
     short = capsys.readouterr().out
     diagnostics._print_diagnostics(diags, config, all_warnings=True)
@@ -405,8 +416,8 @@ def test_fmt_skips_texenv_and_build_dirs(
         seen.extend(c for c in cmd if c.endswith(".tex"))
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(cli, "_tex_fmt_binary", lambda env_dir: Path("tex-fmt"))
-    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_cli, "_tex_fmt_binary", lambda env_dir: Path("tex-fmt"))
+    monkeypatch.setattr(subprocess, "run", fake_run)
     r = runner.invoke(cli.app, ["fmt", "--check"])
     assert r.exit_code == 0, r.output
     names = sorted(Path(p).relative_to(project).as_posix() for p in seen)
@@ -431,7 +442,7 @@ def test_outdated_lists_newer_revisions_and_installs_nothing(
         calls.append(refresh)
         return newer
 
-    monkeypatch.setattr(cli, "_resolver_tlpdb", index)
+    monkeypatch.setattr(env_setup, "_resolver_tlpdb", index)
     before = sorted(p.name for p in (project / ".texenv/tlpkg/tlpobj").iterdir())
     r = runner.invoke(cli.app, ["outdated"])
     assert r.exit_code == 0, r.output
@@ -457,7 +468,7 @@ def test_sync_refreshes_the_index_unless_no_upgrade(
         calls.append(refresh)
         return db
 
-    monkeypatch.setattr(cli, "_resolver_tlpdb", index)
+    monkeypatch.setattr(env_setup, "_resolver_tlpdb", index)
     assert runner.invoke(cli.app, ["sync"]).exit_code == 0
     assert calls[0] is True
     calls.clear()
@@ -481,9 +492,9 @@ def test_sync_says_where_the_index_comes_from(
             progress(5, 10)
         return db
 
-    monkeypatch.setattr(cli, "_resolver_tlpdb", _REAL_RESOLVER_TLPDB)
-    monkeypatch.setattr(cli.tlpdb_mod, "load", load)
-    cli._reset_tlpdb_memo()
+    monkeypatch.setattr(env_setup, "_resolver_tlpdb", _REAL_RESOLVER_TLPDB)
+    monkeypatch.setattr(tlpdb, "load", load)
+    env_setup._reset_tlpdb_memo()
     r = runner.invoke(cli.app, ["sync"])
     assert r.exit_code == 0, r.output
     assert f"Fetching the latest package index from {REPO}" in " ".join(
@@ -491,43 +502,43 @@ def test_sync_says_where_the_index_comes_from(
     )
     flat = " ".join(r.output.split())  # the console wraps long lines
     assert "Downloaded the package index (via https://mirrors.example/CTAN" in flat
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     db.changed = True
     db.previous_revisions = None
     flat = " ".join(runner.invoke(cli.app, ["sync"]).output.split())
     assert "Downloaded an updated package index" in flat
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     top = max(db.revisions().values())
     db.previous_revisions = {**{n: r - 1 for n, r in db.revisions().items()}, "gone": 1}
     flat = " ".join(runner.invoke(cli.app, ["sync"]).output.split())
     assert f"Downloaded a newer package index (r{top - 1} → r{top};" in flat
     assert "1 removed" in flat
     assert "0 new" in flat
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     db.previous_revisions = {n: r + 1000 for n, r in db.revisions().items()}
     flat = " ".join(runner.invoke(cli.app, ["sync"]).output.split())
     assert "OLDER package index" in flat
     assert "stale" in flat
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     db.changed = False
     flat = " ".join(runner.invoke(cli.app, ["sync"]).output.split())
     assert "identical to the cached copy" in flat
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     db.from_cache = True
     r = runner.invoke(cli.app, ["sync"])
     assert "Package index is up to date" in r.output
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
     db.offline = True
     r = runner.invoke(cli.app, ["sync"])
     assert "Could not reach" in r.output
     assert "cached package index" in r.output
-    cli._reset_tlpdb_memo()
+    env_setup._reset_tlpdb_memo()
 
 
 def test_incremental_build_shows_previous_diagnostics(
     project: Path, monkeypatch
 ) -> None:
-    cfg = cli.load_project_config(project / "texproject.toml")
+    cfg = cli_common.load_project_config(project / "texproject.toml")
     aux = project / cfg.build.aux_dir
     aux.mkdir(parents=True, exist_ok=True)
     log = aux / f"{cfg.jobname}.log"
@@ -538,12 +549,12 @@ def test_incremental_build_shows_previous_diagnostics(
     os.utime(log, (1, 1))  # long before this run
 
     monkeypatch.setattr(
-        cli,
+        build_cli,
         "_run_captured",
         lambda cmd, env, rc: (0, "Latexmk: All targets (main.pdf) are up-to-date\n"),
     )
-    monkeypatch.setattr(cli, "_ensure_latexmk", lambda: None)
-    monkeypatch.setattr(cli, "_check_type3", lambda config: None)
+    monkeypatch.setattr(env_setup, "_ensure_latexmk", lambda: None)
+    monkeypatch.setattr(build_cli, "_check_type3", lambda config: None)
 
     r = runner.invoke(cli.app, ["build"])
     assert r.exit_code == 0, r.output

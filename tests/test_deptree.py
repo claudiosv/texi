@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from texi import cli, deptree
+from texi import cli, deptree, env_setup
 
 runner = CliRunner()
 
@@ -148,7 +148,7 @@ def project(env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         '[project]\nname = "p"\ndependencies = ["lib", "missing"]\n'
     )
     monkeypatch.chdir(proj)
-    monkeypatch.setattr(cli, "_target_arch", lambda e: "universal-darwin")
+    monkeypatch.setattr(env_setup, "_target_arch", lambda e: "universal-darwin")
     return proj
 
 

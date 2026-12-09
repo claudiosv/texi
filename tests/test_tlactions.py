@@ -10,7 +10,8 @@ import httpx2
 import pytest
 import shims as shims_mod
 
-from texi import archive, tlactions, tlpdb
+from texi import archive, project_cli, tlactions, tlpdb
+from texi import env_setup as env_setup_mod  # the fixture below is named env_setup
 
 REPO = "https://repo.example/tlnet"
 ARCH = "universal-darwin"
@@ -797,7 +798,6 @@ def test_sync_without_dependencies_still_retries_pending_actions(
     shims,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from texi import cli
     from texi.config import ProjectConfig
 
     env = new_env(tmp_path)
@@ -810,7 +810,7 @@ def test_sync_without_dependencies_still_retries_pending_actions(
     def no_latexmk():
         raise AssertionError("Pending font maps do not require latexmk")
 
-    monkeypatch.setattr(cli, "_ensure_latexmk", no_latexmk)
-    cli._sync_archive(ProjectConfig(), [], no_upgrade=True, keep=None)
+    monkeypatch.setattr(env_setup_mod, "_ensure_latexmk", no_latexmk)
+    project_cli._sync_archive(ProjectConfig(), [], no_upgrade=True, keep=None)
     assert len(shims.calls("updmap-user")) == 2
     assert not (env / tlactions.PENDING_FILE).exists()

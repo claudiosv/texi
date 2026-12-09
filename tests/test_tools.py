@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from texi import cli
+from texi import build_cli, cli, env_setup
 
 runner = CliRunner()
 
@@ -45,20 +45,20 @@ def _fake_install(monkeypatch: pytest.MonkeyPatch, env_bin: Path | None) -> list
             for name in packages:
                 _exe(env_bin / name)
 
-    monkeypatch.setattr(cli, "_archive_tools", fake)
+    monkeypatch.setattr(env_setup, "_archive_tools", fake)
     return installed
 
 
 def test_tool_path_standalone_ignores_system(
     system_bin: Path, standalone: Path
 ) -> None:
-    assert cli._tool_path("latexpand", standalone) is None
+    assert build_cli._tool_path("latexpand", standalone) is None
     own = _exe(standalone / "bin" / "x86_64-linux" / "latexpand")
-    assert cli._tool_path("latexpand", standalone) == str(own)
+    assert build_cli._tool_path("latexpand", standalone) == str(own)
 
 
 def test_tool_path_usertree_uses_path(system_bin: Path, tmp_path: Path) -> None:
-    assert cli._tool_path("latexpand", tmp_path / ".texenv") == str(
+    assert build_cli._tool_path("latexpand", tmp_path / ".texenv") == str(
         system_bin / "latexpand"
     )
 
@@ -68,12 +68,14 @@ def test_ensure_tools_installs_into_standalone_tree(
 ) -> None:
     env_bin = standalone / "bin" / "x86_64-linux"
     installed = _fake_install(monkeypatch, env_bin)
-    paths = cli._ensure_tools(
+    paths = build_cli._ensure_tools(
         {"latexdiff": ["latexdiff"], "latexpand": ["latexpand"]}, "latexdiff"
     )
     assert installed == [["latexdiff", "latexpand"]]
     assert paths == {n: str(env_bin / n) for n in ("latexdiff", "latexpand")}
-    cli._ensure_tools({"latexpand": ["latexpand"]}, "latexpand")  # present: no install
+    build_cli._ensure_tools(
+        {"latexpand": ["latexpand"]}, "latexpand"
+    )  # present: no install
     assert installed == [["latexdiff", "latexpand"]]
 
 
@@ -82,7 +84,7 @@ def test_ensure_tools_exits_when_install_fails(
 ) -> None:
     _fake_install(monkeypatch, None)
     with pytest.raises(cli.typer.Exit):
-        cli._ensure_tools({"latexpand": ["latexpand"]}, "latexpand")
+        build_cli._ensure_tools({"latexpand": ["latexpand"]}, "latexpand")
 
 
 def test_ensure_tools_without_texenv(tmp_path: Path, monkeypatch) -> None:
@@ -90,14 +92,14 @@ def test_ensure_tools_without_texenv(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     installed = _fake_install(monkeypatch, None)
     with pytest.raises(cli.typer.Exit):
-        cli._ensure_tools({"latexpand": ["latexpand"]}, "latexpand")
+        build_cli._ensure_tools({"latexpand": ["latexpand"]}, "latexpand")
     assert installed == []
 
 
 def test_tool_env_scrubs_system_search_paths(standalone: Path, monkeypatch) -> None:
     monkeypatch.setenv("TEXINPUTS", "/elsewhere//:")
-    monkeypatch.setattr(cli, "_texenv_vars", lambda env_dir: {"TEXMFHOME": "x"})
-    env = cli._tool_env(standalone)
+    monkeypatch.setattr(env_setup, "_texenv_vars", lambda env_dir: {"TEXMFHOME": "x"})
+    env = build_cli._tool_env(standalone)
     assert "TEXINPUTS" not in env and env["TEXMFHOME"] == "x"
 
 
@@ -117,8 +119,8 @@ def test_export_expand_runs_the_trees_latexpand(
         installed.append(packages)
         _exe(env_bin / "latexpand", script)
 
-    monkeypatch.setattr(cli, "_archive_tools", fake)
-    monkeypatch.setattr(cli, "_texenv_vars", lambda env_dir: {})
+    monkeypatch.setattr(env_setup, "_archive_tools", fake)
+    monkeypatch.setattr(env_setup, "_texenv_vars", lambda env_dir: {})
     r = runner.invoke(cli.app, ["export", "expand"])
     assert r.exit_code == 0, r.output
     assert installed == [["latexpand"]]

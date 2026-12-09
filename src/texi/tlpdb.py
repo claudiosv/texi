@@ -1249,7 +1249,7 @@ def _project_config(project_dir: Path | None) -> Any:
         return None
     import typer
 
-    from texi.cli import load_project_config
+    from texi.cli_common import load_project_config
 
     try:
         return load_project_config(cfg).project
