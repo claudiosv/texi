@@ -12,6 +12,7 @@ plus the index, so cached runs never parse the text.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import lzma
@@ -1091,37 +1092,34 @@ class SystemTexLive:
         return self.settings.get("setting_available_architectures", "").split()
 
 
-_UNSET: Any = object()
-_root_memo: Any = _UNSET
 _system_memo: dict[tuple[str, int, int], SystemTexLive] = {}
 
 
 def reset_system_cache() -> None:
     """Forget the TEXMFROOT and parsed system tlpdb (for tests)."""
-    global _root_memo
-    _root_memo = _UNSET
+    _find_texlive_root.cache_clear()
     _system_memo.clear()
 
 
+@functools.cache
+def _find_texlive_root() -> Path | None:
+    try:
+        out = subprocess.run(
+            ["kpsewhich", "-var-value=TEXMFROOT"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()
+    except OSError, subprocess.SubprocessError:
+        return None
+    return Path(out) if out else None
+
+
 def texlive_root() -> Path | None:
-    """The system TeX Live root, from ``kpsewhich -var-value TEXMFROOT``."""
-    global _root_memo
-    if _root_memo is _UNSET:
-        root: Path | None = None
-        try:
-            out = subprocess.run(
-                ["kpsewhich", "-var-value=TEXMFROOT"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-                stdin=subprocess.DEVNULL,
-            ).stdout.strip()
-            root = Path(out) if out else None
-        except OSError, subprocess.SubprocessError:
-            pass
-        _root_memo = root
-    return _root_memo
+    """The system TeX Live root, from ``kpsewhich -var-value TEXMFROOT`` (looked up once)."""
+    return _find_texlive_root()
 
 
 def read_system_tlpdb(path: Path) -> SystemTexLive:
