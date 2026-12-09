@@ -39,6 +39,11 @@ Changelog = "https://github.com/claudiosv/texi/blob/main/CHANGELOG.md"
 [project.scripts]
 texi = "texi.cli:app"
 
+[tool.uv]
+# The lockfile must stay readable by CI's uv: no preview features, even when
+# the user-level uv.toml enables them.
+preview = false
+
 [tool.uv.build-backend]
 module-name = "texi"
 
